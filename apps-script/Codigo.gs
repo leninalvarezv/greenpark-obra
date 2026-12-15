@@ -411,6 +411,27 @@ const ACCIONES = {
     })
   },
 
+  /** Une la obra "de" dentro de "a": sus casas, grupos, pedidos y salidas pasan a "a" y "de" queda desactivada. */
+  unirObra: function (p, yo) {
+    exigir(yo, 'admin')
+    if (!p.de || !p.a || p.de === p.a) throw new Error('Elige dos obras distintas')
+    return conBloqueo(function () {
+      const de = porId('Obras', p.de), a = porId('Obras', p.a)
+      ;['Casas', 'Grupos', 'GrupoPersonas', 'Pedidos', 'Salidas'].forEach(function (t) {
+        leer(t).filter(function (x) { return x.obra_id === de.id }).forEach(function (x) { actualizar(t, x, { obra_id: a.id }) })
+      })
+      actualizar('Obras', de, { activa: false, nombre: de.nombre + ' (unida a ' + a.nombre + ')' })
+      leer('Usuarios').forEach(function (u) {
+        const os = lista(u.obras)
+        if (os.indexOf(de.id) < 0) return
+        const nuevas = os.filter(function (x) { return x !== de.id })
+        if (nuevas.indexOf(a.id) < 0) nuevas.push(a.id)
+        actualizar('Usuarios', u, { obras: nuevas.join(',') })
+      })
+      return true
+    })
+  },
+
   // --- obras y usuarios (administrador)
   guardarObra: function (p, yo) {
     exigir(yo, 'admin')

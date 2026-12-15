@@ -198,4 +198,17 @@ assert.equal(llamar('salidas', { obra_id: 'O7' }, tb).length, 1)
 const filas2 = llamar('materiales', {}, tok).filter((m) => m.activo && m.id !== 'M4').map((m) => ({ codigo: m.codigo, nombre: m.nombre, unidad: m.unidad }))
 assert.throws(() => llamar('cargarCatalogo', { filas: filas2 }, tok), /pedidos/)
 
+// --- unir una obra creada aparte como casa de otra
+const o9 = llamar('guardarObra', { fila: { nombre: 'Casa 9' } }, tok)
+const c9 = llamar('inicio', {}, tok).casas.find((c) => c.obra_id === o9.id).id
+llamar('guardarUsuario', { fila: { usuario: 'solo9', nombre: 'Solo 9', clave: 'solo999', permisos: ['jornada'], obras: [o9.id] } }, tok)
+llamar('guardarGrupo', { obra_id: o9.id, casa_id: c9, fecha: '2026-12-16', actividad_id: act.id, trabajadores: ['T12'] }, tok)
+assert.throws(() => llamar('unirObra', { de: o9.id, a: 'O7' }, tr), /permiso/)
+llamar('unirObra', { de: o9.id, a: 'O7' }, tok)
+const ini3 = llamar('inicio', {}, tok)
+assert.ok(ini3.casas.some((c) => c.id === c9 && c.obra_id === 'O7'), 'la casa pasa a la obra')
+assert.equal(ini3.obras.find((o) => o.id === o9.id).activa, false)
+assert.ok(llamar('dia', { obra_id: 'O7', fecha: '2026-12-16' }, tok).grupos.some((g) => g.casa_id === c9), 'el grupo pasa a la obra')
+assert.deepEqual(llamar('inicio', {}, llamar('login', { usuario: 'solo9', clave: 'solo999' }).token).obras.map((o) => o.id), ['O7'])
+
 console.log('OK: todas las pruebas del backend pasaron')
