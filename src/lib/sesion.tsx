@@ -1,0 +1,43 @@
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { alCambiarSesion, api, hayToken } from './api'
+import type { Obra, Perfil } from './tipos'
+
+interface Ctx {
+  conectado: boolean
+  perfil: Perfil | null
+  obras: Obra[]
+  obra: Obra | null
+  elegirObra: (id: string) => void
+  recargar: () => Promise<void>
+  cargando: boolean
+  error: string
+}
+const SesionCtx = createContext<Ctx>(null as unknown as Ctx)
+export const useSesion = () => useContext(SesionCtx)
+
+export function SesionProvider({ children }: { children: ReactNode }) {
+  const [conectado, setConectado] = useState(hayToken())
+  const [perfil, setPerfil] = useState<Perfil | null>(null)
+  const [obras, setObras] = useState<Obra[]>([])
+  const [obraId, setObraId] = useState<string | null>(() => localStorage.getItem('obra'))
+  const [cargando, setCargando] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => alCambiarSesion(() => setConectado(hayToken())), [])
+
+  const recargar = async () => {
+    setCargando(true); setError('')
+    try {
+      const d = await api<{ perfil: Perfil; obras: Obra[] }>('inicio')
+      setPerfil(d.perfil); setObras(d.obras)
+    } catch (e) { setError((e as Error).message) }
+    setCargando(false)
+  }
+  useEffect(() => { if (conectado) recargar(); else { setPerfil(null); setObras([]) } }, [conectado])
+
+  const activas = obras.filter((o) => o.activa)
+  const obra = activas.find((o) => o.id === obraId) ?? activas[0] ?? null
+  const elegirObra = (id: string) => { localStorage.setItem('obra', id); setObraId(id) }
+
+  return <SesionCtx.Provider value={{ conectado, perfil, obras, obra, elegirObra, recargar, cargando, error }}>{children}</SesionCtx.Provider>
+}
