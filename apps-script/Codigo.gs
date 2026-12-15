@@ -9,7 +9,7 @@
 
 const VERSION = 1
 // Hoja de cálculo que sirve de base de datos (el id está en su URL: /spreadsheets/d/<ID>/edit)
-const ID_HOJA = '1t_Bwb8XDSbczMJH9ekF5Bnsib2-auAZdCuO9MMKXNMw'
+const ID_HOJA = '1j-0Qd38cOiOwZC9--MzlJ35dYfK6xuSbV-WuOv6MMS4'
 const libro = function () { return SpreadsheetApp.openById(ID_HOJA) }
 const DURACION_SESION_HORAS = 24 * 14
 
@@ -57,6 +57,7 @@ function json(o) {
 /** Ejecutar una vez desde el editor: crea las pestañas y la carpeta de fotos. */
 function instalar() {
   const ss = libro()
+  if (ss.getName() !== 'Greenpark obra - datos') ss.rename('Greenpark obra - datos')
   Object.keys(TABLAS).forEach(function (nombre) {
     let h = ss.getSheetByName(nombre)
     if (!h) h = ss.insertSheet(nombre)
