@@ -5,7 +5,7 @@ App web para el celular (se instala como app desde el navegador) para:
 - **Jornada diaria:** apertura en la mañana con las cuadrillas (quién trabaja con quién y en qué rubro) y cierre en la tarde con el avance de cada cuadrilla.
 - **Avance de obra:** % ejecutado por rubro contra el presupuesto, informe por periodo en PDF y CSV.
 - **Rendimiento del personal:** el avance de cada cuadrilla se reparte por las horas de cada integrante; rendimiento por persona y por cuadrilla contra el rendimiento de referencia del rubro.
-- **Bodega** (siguiente entrega): requerimientos de materiales desde un catálogo único, con PDF para cotizar.
+- **Bodega**: el bodeguero arma pedidos de material buscando en un catálogo único (tolera errores de escritura: "sement" encuentra cemento). Si un producto no existe lo crea con foto y queda "nuevo" hasta que el administrador lo revise. Cada pedido se descarga en PDF para enviar a cotizar y pasa por pendiente → en cotización → comprado.
 
 ## Cómo está armada
 
@@ -52,6 +52,17 @@ La primera vez que la app llama al backend, el script crea solo la hoja **Greenp
 
 1. Entra con el usuario y contraseña que quieras: **la primera persona que entra con la hoja vacía queda como administrador**.
 2. En **Ajustes**: crea la obra, los rubros (con cantidad presupuestada y rendimiento de referencia), los trabajadores y los usuarios (residentes, bodeguero) con sus obras.
+
+### 4. Catálogo de materiales
+
+En **Bodega > Catálogo** (solo administrador) sube el Excel del borrador del catálogo (`catalogo_materiales_borrador.xlsx`) o un CSV con las mismas columnas. Cada fila se busca por su **Código**, así que puedes corregir el Excel y volver a subirlo cuantas veces quieras:
+
+- **Incluir = No**: el producto no aparece (o se desactiva si ya estaba).
+- **Unir con código**: la fila pasa a ser un nombre alternativo del otro código, y sus pedidos se mueven allá.
+- **Revisar** con texto (las filas amarillas): el producto queda **por revisar**. Se puede pedir igual, pero el administrador lo aprueba o corrige desde el catálogo.
+- Los productos que crea el bodeguero llevan códigos desde `MAT-2001`.
+
+El bodeguero no ve precios ni proveedores.
 
 ## Desarrollo local
 
