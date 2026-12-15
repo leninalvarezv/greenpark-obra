@@ -42,7 +42,7 @@ button.peligro { border-color: var(--rojo); color: var(--rojo); }
 button:disabled { opacity: .55; cursor: default; }
 
 .mute { color: var(--gris); font-size: 14px; }
-.chip { display: inline-block; padding: 2px 10px; border-radius: 20px; background: var(--verde-claro); color: var(--verde); font-size: 13px; font-weight: 600; }
+.chip { display: inline-block; white-space: nowrap; padding: 2px 10px; border-radius: 20px; background: var(--verde-claro); color: var(--verde); font-size: 13px; font-weight: 600; }
 .chip.ambar { background: #fff3cf; color: #8a6200; }
 .chip.rojo { background: #fde4e2; color: var(--rojo); }
 .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
@@ -85,3 +85,18 @@ button.resultado img { width: 44px; height: 44px; object-fit: cover; border-radi
 button.resultado .mas { flex: none; color: var(--verde); font-weight: 800; font-size: 20px; padding: 0 8px; }
 .linea { padding: 10px 0; border-top: 1px solid var(--linea); display: grid; gap: 6px; }
 .linea input { min-height: 42px; }
+
+/* navegación interna y estados */
+.pestanas { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+.pestanas.envolver { flex-wrap: wrap; overflow: visible; }
+.pestanas button { min-height: 40px; padding: 6px 14px; font-size: 14px; border-radius: 20px; white-space: nowrap; flex: none; }
+.pestanas button.activa { background: var(--verde); color: #fff; }
+.chip.grande { font-size: 15px; padding: 4px 12px; }
+button.chip.boton { border: 1px solid var(--verde3); min-height: 36px; margin: 3px; cursor: pointer; }
+.kpi.alerta { background: var(--ambar); }
+button.cabecera { display: flex; width: 100%; align-items: center; gap: 8px; text-align: start; border: 0; padding: 0; min-height: 0; background: none; color: inherit; font-weight: 400; }
+button.urgente { background: var(--rojo); border-color: var(--rojo); color: #fff; }
+tr.urgente td { background: #fff3f2; }
+button.tarjeta-boton { display: block; width: 100%; text-align: start; color: var(--negro); font-weight: 400; border: 1px solid var(--linea); }
+button.tarjeta-boton:hover { border-color: var(--verde3); }
+details summary { cursor: pointer; padding: 4px 0; }

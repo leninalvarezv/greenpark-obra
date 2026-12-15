@@ -10,36 +10,35 @@ async function logo(): Promise<string | null> {
 }
 
 /** PDF con encabezado de Greenpark, líneas de datos y una tabla. */
-export async function pdfTabla(opts: { titulo: string; lineas: string[]; cabecera: string[]; filas: (string | number)[][]; archivo: string; pie?: string }) {
-  const doc = new jsPDF({ unit: 'mm', format: 'a4' })
+export async function pdfTabla(opts: {
+  titulo: string; lineas: string[]; cabecera: string[]; filas: (string | number)[][]; archivo: string; pie?: string
+  horizontal?: boolean; derecha?: number[]; resaltar?: (fila: (string | number)[]) => boolean
+}) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: opts.horizontal ? 'landscape' : 'portrait' })
+  const ancho = doc.internal.pageSize.getWidth()
   const img = await logo()
   if (img) doc.addImage(img, 'PNG', 14, 10, 42, 25)
   doc.setFontSize(16); doc.setTextColor(60, 107, 71)
-  doc.text(opts.titulo, 196, 18, { align: 'right' })
+  doc.text(opts.titulo, ancho - 14, 18, { align: 'right' })
   doc.setFontSize(10); doc.setTextColor(40, 40, 40)
-  opts.lineas.forEach((l, i) => doc.text(l, 196, 25 + i * 5, { align: 'right' }))
+  opts.lineas.forEach((l, i) => doc.text(l, ancho - 14, 25 + i * 5, { align: 'right' }))
+  const derecha = Object.fromEntries((opts.derecha ?? []).map((i) => [i, { halign: 'right' as const }]))
   autoTable(doc, {
-    startY: Math.max(40, 28 + opts.lineas.length * 5),
+    startY: Math.max(40, 30 + opts.lineas.length * 5),
     head: [opts.cabecera], body: opts.filas.map((f) => f.map(String)),
-    headStyles: { fillColor: [60, 107, 71] }, styles: { fontSize: 9 },
+    headStyles: { fillColor: [60, 107, 71] }, styles: { fontSize: 9, cellPadding: 1.8 }, columnStyles: derecha,
+    didParseCell: (d) => {
+      if (d.section === 'body' && opts.resaltar?.(opts.filas[d.row.index])) { d.cell.styles.fillColor = [253, 228, 226]; d.cell.styles.fontStyle = 'bold' }
+    },
+    didDrawPage: () => {
+      const n = doc.getNumberOfPages()
+      doc.setFontSize(8); doc.setTextColor(120)
+      doc.text(`GREENPARK S.A.S. · página ${n}`, ancho - 14, doc.internal.pageSize.getHeight() - 8, { align: 'right' })
+    },
   })
   if (opts.pie) {
     const y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8
-    doc.setFontSize(9); doc.text(doc.splitTextToSize(opts.pie, 182), 14, y)
+    doc.setFontSize(9); doc.setTextColor(40); doc.text(doc.splitTextToSize(opts.pie, ancho - 28), 14, y)
   }
   doc.save(opts.archivo)
-}
-
-/** Requerimiento de materiales para enviar a cotizar (sin precios). */
-export async function pdfRequerimiento(r: { numero: number; fecha: string; fecha_necesaria: string | null; nota: string | null; creado_por_nombre: string },
-  obra: string, items: { codigo: string; nombre: string; unidad: string; cantidad: number; nota: string; foto: string | null }[]) {
-  const n = String(r.numero).padStart(4, '0')
-  await pdfTabla({
-    titulo: `Requerimiento de materiales N° ${n}`,
-    lineas: [`Obra: ${obra}`, `Fecha: ${r.fecha}`, ...(r.fecha_necesaria ? [`Se necesita para: ${r.fecha_necesaria}`] : []), `Solicita: ${r.creado_por_nombre || '—'}`],
-    cabecera: ['#', 'Código', 'Material', 'Unidad', 'Cantidad', 'Observación'],
-    filas: items.map((i, k) => [k + 1, i.codigo, i.nombre, i.unidad, i.cantidad, [i.nota, i.foto ? `Foto: ${i.foto}` : ''].filter(Boolean).join(' · ')]),
-    archivo: `Requerimiento-${n}-${obra.replace(/[^\w-]+/g, '_')}.pdf`,
-    pie: [r.nota ? `Nota: ${r.nota}` : '', 'Favor cotizar precio unitario sin IVA, disponibilidad y tiempo de entrega de cada ítem. GREENPARK S.A.S.'].filter(Boolean).join('\n'),
-  })
 }

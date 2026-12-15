@@ -1,139 +1,176 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, salir, subirFoto, urlFoto } from '../lib/api'
+import { api, subirFoto, urlFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import type { EstadoMaterial, EstadoReq, Material, ReqItem, Requerimiento } from '../lib/tipos'
-import { buscar, indexar, normalizar } from '../lib/buscar'
-import { hoy, num } from '../lib/util'
+import type { EstadoPedido, Material, Pedido } from '../lib/tipos'
+import { buscar, indexar } from '../lib/buscar'
+import { csv, descargarTexto, fechaCorta, n4, num, siguienteLaborable } from '../lib/util'
 import { BotonConfirmar, Modal, useToast } from '../components/ui'
 
-const ESTADOS_REQ: Record<EstadoReq, [string, string]> = {
-  pendiente: ['Pendiente', 'ambar'], cotizando: ['En cotización', ''], comprado: ['Comprado', ''], anulado: ['Anulado', 'rojo'],
+const ESTADOS: Record<EstadoPedido, [string, string]> = {
+  pendiente: ['Pendiente', 'ambar'], parcial: ['Llegó una parte', 'ambar'], recibido: ['Recibido', ''], anulado: ['Anulado', 'rojo'],
 }
-const ESTADOS_MAT: Record<EstadoMaterial, [string, string]> = {
-  aprobado: ['Aprobado', ''], revision: ['Por revisar', 'ambar'], nuevo: ['Nuevo', 'ambar'], inactivo: ['Inactivo', 'rojo'],
-}
-const UNIDADES = ['u', 'saco', 'kg', 'lb', 'qq', 'm', 'm2', 'm3', 'gl', 'lt', 'caneca', 'rollo', 'caja', 'par', 'juego', 'plancha', 'tira', 'varilla']
-const n4 = (n: number) => String(n).padStart(4, '0')
+export const UNIDADES = ['u', 'saco', 'kg', 'lb', 'qq', 'm', 'm2', 'm3', 'galón', 'litro', 'caneca', 'rollo', 'caja', 'funda', 'par', 'juego', 'plancha', 'tira', 'varilla', 'tubo']
 
 export default function Bodega() {
-  const { obra, perfil } = useSesion()
+  const { obra, puede } = useSesion()
   const toast = useToast()
-  const esAdmin = perfil?.rol === 'admin'
-  const [vista, setVista] = useState<'pedidos' | 'nuevo' | 'catalogo'>('pedidos')
+  const [vista, setVista] = useState<'pedidos' | 'nuevo' | 'pdf'>('pedidos')
   const [mats, setMats] = useState<Material[] | null>(null)
-  const [reqs, setReqs] = useState<Requerimiento[] | null>(null)
-  const [editando, setEditando] = useState<Requerimiento | null>(null)
+  const [peds, setPeds] = useState<Pedido[] | null>(null)
+  const [editando, setEditando] = useState<Pedido | null>(null)
 
   const cargarMats = useCallback(async () => {
     try { setMats(await api<Material[]>('materiales')) } catch (e) { toast((e as Error).message) }
   }, [])
-  const cargarReqs = useCallback(async () => {
+  const cargarPeds = useCallback(async () => {
     if (!obra) return
-    try { setReqs(await api<Requerimiento[]>('requerimientos', { obra_id: obra.id })) } catch (e) { toast((e as Error).message) }
+    try { setPeds(await api<Pedido[]>('pedidos', { obra_id: obra.id })) } catch (e) { toast((e as Error).message) }
   }, [obra?.id])
   useEffect(() => { cargarMats() }, [cargarMats])
-  useEffect(() => { setReqs(null); cargarReqs() }, [cargarReqs])
-
+  useEffect(() => { setPeds(null); cargarPeds() }, [cargarPeds])
   const mById = useMemo(() => Object.fromEntries((mats ?? []).map((m) => [m.id, m])), [mats])
-  const pendientesRev = (mats ?? []).filter((m) => m.estado === 'nuevo' || m.estado === 'revision').length
 
-  if (!obra) return <div className="card">No tienes una obra asignada. Pide al administrador que te agregue.</div>
-
+  if (!obra) return null
   return (
     <>
-      <div className="fila envolver" style={{ marginTop: 4 }}>
-        <button className={vista === 'pedidos' ? 'pri sm' : 'sm'} onClick={() => setVista('pedidos')}>Pedidos</button>
-        <button className={vista === 'nuevo' ? 'pri sm' : 'sm'} onClick={() => { setEditando(null); setVista('nuevo') }}>+ Nuevo pedido</button>
-        {esAdmin && <button className={vista === 'catalogo' ? 'pri sm' : 'sm'} onClick={() => setVista('catalogo')}>Catálogo {pendientesRev > 0 && <span className="chip ambar">{pendientesRev}</span>}</button>}
+      <div className="pestanas">
+        <button className={vista === 'pedidos' ? 'activa' : ''} onClick={() => setVista('pedidos')}>Pedidos</button>
+        {puede('pedir', 'compras') && <button className={vista === 'nuevo' ? 'activa' : ''} onClick={() => { setEditando(null); setVista('nuevo') }}>+ Nuevo pedido</button>}
+        {puede('compras') && <button className={vista === 'pdf' ? 'activa' : ''} onClick={() => setVista('pdf')}>PDF de pedidos</button>}
       </div>
 
-      {vista === 'pedidos' && <Pedidos reqs={reqs} mById={mById} obraNombre={obra.nombre} recargar={cargarReqs}
-        onEditar={(r) => { setEditando(r); setVista('nuevo') }} />}
-      {vista === 'nuevo' && (mats === null ? <p className="vacio">Cargando catálogo…</p> :
+      {vista === 'pedidos' && <Pedidos peds={peds} mById={mById} recargar={cargarPeds} onEditar={(r) => { setEditando(r); setVista('nuevo') }} />}
+      {vista === 'nuevo' && (mats === null ? <p className="vacio">Cargando materiales…</p> :
         <FormPedido key={editando?.id ?? 'nuevo'} mats={mats} inicial={editando} obraId={obra.id}
-          onProductoNuevo={(m) => setMats([...(mats ?? []), m])}
-          onListo={() => { setEditando(null); setVista('pedidos'); cargarReqs() }} />)}
-      {vista === 'catalogo' && esAdmin && <Catalogo mats={mats} recargar={cargarMats} />}
-
-      {perfil?.rol === 'bodeguero' && <button style={{ marginTop: 18 }} onClick={salir}>Cerrar sesión</button>}
+          onProductoNuevo={(m) => setMats([...(mats ?? []).filter((x) => x.id !== m.id), m])}
+          onListo={() => { setEditando(null); setVista('pedidos'); cargarPeds() }} />)}
+      {vista === 'pdf' && <PdfPedidos obraNombre={obra.nombre} peds={peds} mById={mById} />}
     </>
   )
 }
 
-// ------------------------------------------------------------------ pedidos
+// ------------------------------------------------------------------ lista de pedidos
 
-function Pedidos({ reqs, mById, obraNombre, recargar, onEditar }: {
-  reqs: Requerimiento[] | null; mById: Record<string, Material>; obraNombre: string; recargar: () => void; onEditar: (r: Requerimiento) => void
-}) {
-  const { perfil } = useSesion()
+function Pedidos({ peds, mById, recargar, onEditar }: { peds: Pedido[] | null; mById: Record<string, Material>; recargar: () => void; onEditar: (r: Pedido) => void }) {
+  const { perfil, puede } = useSesion()
   const toast = useToast()
   const [abierto, setAbierto] = useState<string | null>(null)
   const [filtro, setFiltro] = useState<'activos' | 'todos'>('activos')
-  const esBod = perfil?.rol === 'bodeguero'
+  const [recibiendo, setRecibiendo] = useState<Pedido | null>(null)
 
-  async function estado(r: Requerimiento, e: EstadoReq) {
-    try { await api('estadoRequerimiento', { id: r.id, estado: e }); toast(`Pedido ${n4(r.numero)}: ${ESTADOS_REQ[e][0].toLowerCase()}`); recargar() }
-    catch (err) { toast((err as Error).message) }
+  async function anular(r: Pedido) {
+    try { await api('anularPedido', { id: r.id }); toast(`Pedido N° ${n4(r.numero)} anulado`); recargar() }
+    catch (e) { toast((e as Error).message) }
   }
-  async function pdf(r: Requerimiento) {
-    const { pdfRequerimiento } = await import('../lib/pdf')
-    await pdfRequerimiento(r, obraNombre, r.items.map((i) => {
-      const m = mById[i.material_id]
-      return { codigo: m?.codigo ?? '', nombre: m?.nombre ?? '(producto eliminado)', unidad: m?.unidad ?? '', cantidad: i.cantidad, nota: i.nota ?? '',
-        foto: m?.foto_id && m.estado !== 'aprobado' ? `https://drive.google.com/file/d/${m.foto_id}/view` : null }
-    }))
+  async function borrarRecepcion(id: string) {
+    try { await api('borrarRecepcion', { id }); toast('Recepción borrada'); recargar() }
+    catch (e) { toast((e as Error).message) }
   }
 
-  if (reqs === null) return <p className="vacio">Cargando pedidos…</p>
-  const lista = reqs.filter((r) => filtro === 'todos' || r.estado === 'pendiente' || r.estado === 'cotizando')
+  if (peds === null) return <p className="vacio">Cargando pedidos…</p>
+  const lista = peds.filter((r) => filtro === 'todos' || r.estado === 'pendiente' || r.estado === 'parcial')
   return (
     <>
       <div className="fila entre">
         <h2>Pedidos de material</h2>
-        <select aria-label="Filtro" value={filtro} onChange={(e) => setFiltro(e.target.value as 'activos' | 'todos')} style={{ width: 'auto' }}>
-          <option value="activos">Pendientes y en cotización</option><option value="todos">Todos</option>
+        <select aria-label="Mostrar" value={filtro} onChange={(e) => setFiltro(e.target.value as 'activos' | 'todos')} style={{ width: 'auto' }}>
+          <option value="activos">Por llegar</option><option value="todos">Todos</option>
         </select>
       </div>
-      {lista.length === 0 && <p className="vacio">{reqs.length ? 'No hay pedidos pendientes.' : 'Todavía no hay pedidos. Toca "+ Nuevo pedido".'}</p>}
+      {lista.length === 0 && <p className="vacio">{peds.length ? 'No hay material por llegar.' : 'Todavía no hay pedidos.'}</p>}
       {lista.map((r) => {
-        const [txt, cls] = ESTADOS_REQ[r.estado]
+        const [txt, cls] = ESTADOS[r.estado]
         const ver = abierto === r.id
-        const puedeEditar = r.estado === 'pendiente' && (!esBod || r.creado_por === perfil?.id) || perfil?.rol === 'admin' && r.estado !== 'anulado'
+        const cambiable = r.estado === 'pendiente' && r.recepciones.length === 0 && (r.creado_por === perfil?.id || puede('compras'))
         return (
-          <div key={r.id} className={'card ' + (r.estado === 'pendiente' ? 'ambar' : r.estado === 'cotizando' ? 'verde' : '')}>
-            <div className="fila entre envolver" onClick={() => setAbierto(ver ? null : r.id)} style={{ cursor: 'pointer' }}>
-              <div>
-                <h3>N° {n4(r.numero)} <span className={'chip ' + cls}>{txt}</span></h3>
-                <div className="mute">{r.fecha} · {r.items.length} ítem{r.items.length === 1 ? '' : 's'} · {r.creado_por_nombre}{r.fecha_necesaria && ` · para el ${r.fecha_necesaria}`}</div>
-              </div>
+          <div key={r.id} className={'card ' + (r.estado === 'recibido' ? 'verde' : r.estado === 'anulado' ? '' : 'ambar')}>
+            <button className="cabecera" onClick={() => setAbierto(ver ? null : r.id)} aria-expanded={ver}>
+              <span style={{ flex: 1 }}>
+                <b>N° {n4(r.numero)}</b> <span className={'chip ' + cls}>{txt}</span> {r.urgente && r.estado !== 'anulado' && <span className="chip rojo">Urgente</span>}
+                <span className="mute" style={{ display: 'block' }}>Llega: {fechaCorta(r.fecha_llegada)} · {r.items.length} material{r.items.length === 1 ? '' : 'es'} · pedido el {fechaCorta(r.fecha)} por {r.creado_por_nombre}</span>
+              </span>
               <span className="mute">{ver ? '▲' : '▼'}</span>
-            </div>
+            </button>
             {ver && (
               <>
                 {r.nota && <p style={{ margin: '8px 0' }}>{r.nota}</p>}
                 <div className="scroll"><table>
-                  <thead><tr><th>Material</th><th className="n">Cant.</th><th>Und.</th></tr></thead>
-                  <tbody>{r.items.map((i, k) => {
+                  <thead><tr><th>Material</th><th className="n">Pedido</th><th className="n">Llegó</th></tr></thead>
+                  <tbody>{r.items.map((i) => {
                     const m = mById[i.material_id]
-                    return <tr key={k}><td>{m?.nombre ?? '(producto eliminado)'} {m && m.estado !== 'aprobado' && <span className={'chip ' + ESTADOS_MAT[m.estado][1]}>{ESTADOS_MAT[m.estado][0]}</span>}
-                      <div className="mute">{m?.codigo}{i.nota && ` · ${i.nota}`}</div></td><td className="n">{num(i.cantidad)}</td><td>{m?.unidad}</td></tr>
+                    const falta = i.cantidad - (i.recibido ?? 0)
+                    return <tr key={i.id}>
+                      <td>{m?.nombre ?? '(producto)'}<div className="mute">{m?.codigo}{i.nota && ` · ${i.nota}`}</div></td>
+                      <td className="n">{num(i.cantidad)} {m?.unidad}</td>
+                      <td className="n">{num(i.recibido)}{falta > 0 && (i.recibido ?? 0) > 0 && <div className="mute">faltan {num(falta)}</div>}</td>
+                    </tr>
                   })}</tbody>
                 </table></div>
+                {r.recepciones.length > 0 && (
+                  <details style={{ marginTop: 8 }}>
+                    <summary className="mute">Llegadas registradas ({r.recepciones.length})</summary>
+                    {r.recepciones.map((x) => (
+                      <div key={x.id} className="fila entre" style={{ padding: '4px 0', borderTop: '1px solid var(--linea)' }}>
+                        <span className="mute">{fechaCorta(x.fecha)} · {num(x.cantidad)} {mById[x.material_id]?.unidad} {mById[x.material_id]?.nombre} · {x.por}</span>
+                        {(x.creado_por === perfil?.id || puede('compras')) && <BotonConfirmar className="sm peligro" onConfirmar={() => borrarRecepcion(x.id)}>Borrar</BotonConfirmar>}
+                      </div>
+                    ))}
+                  </details>
+                )}
                 <div className="fila envolver" style={{ marginTop: 10 }}>
-                  <button className="sm pri" onClick={() => pdf(r)}>Descargar PDF</button>
-                  {puedeEditar && <button className="sm" onClick={() => onEditar(r)}>Editar</button>}
-                  {!esBod && r.estado === 'pendiente' && <button className="sm" onClick={() => estado(r, 'cotizando')}>Enviado a cotizar</button>}
-                  {!esBod && r.estado === 'cotizando' && <button className="sm" onClick={() => estado(r, 'comprado')}>Marcar comprado</button>}
-                  {!esBod && (r.estado === 'comprado' || r.estado === 'cotizando') && <button className="sm" onClick={() => estado(r, 'pendiente')}>Volver a pendiente</button>}
-                  {(r.estado === 'pendiente' && (!esBod || r.creado_por === perfil?.id) || !esBod && r.estado === 'cotizando') &&
-                    <BotonConfirmar onConfirmar={() => estado(r, 'anulado')}>Anular</BotonConfirmar>}
+                  {puede('recibir') && (r.estado === 'pendiente' || r.estado === 'parcial') && <button className="sm pri" onClick={() => setRecibiendo(r)}>Registrar lo que llegó</button>}
+                  {cambiable && <button className="sm" onClick={() => onEditar(r)}>Cambiar</button>}
+                  {cambiable && <BotonConfirmar className="sm peligro" onConfirmar={() => anular(r)}>Anular</BotonConfirmar>}
                 </div>
               </>
             )}
           </div>
         )
       })}
+      {recibiendo && <Recibir r={recibiendo} mById={mById} onCerrar={() => setRecibiendo(null)} onListo={() => { setRecibiendo(null); recargar() }} />}
     </>
+  )
+}
+
+function Recibir({ r, mById, onCerrar, onListo }: { r: Pedido; mById: Record<string, Material>; onCerrar: () => void; onListo: () => void }) {
+  const { hoy } = useSesion()
+  const toast = useToast()
+  const [fecha, setFecha] = useState(hoy)
+  const [cant, setCant] = useState<Record<string, string>>({})
+  const [guardando, setGuardando] = useState(false)
+  const falta = (i: Pedido['items'][number]) => Math.max(0, i.cantidad - (i.recibido ?? 0))
+
+  async function guardar() {
+    const items = Object.entries(cant).map(([item_id, v]) => ({ item_id, cantidad: Number(v.replace(',', '.')) })).filter((i) => i.cantidad > 0)
+    if (!items.length) return toast('Escribe cuánto llegó de al menos un material')
+    setGuardando(true)
+    try { await api('recibir', { pedido_id: r.id, fecha, items }); toast('Llegada registrada'); onListo() }
+    catch (e) { toast((e as Error).message) }
+    setGuardando(false)
+  }
+  return (
+    <Modal titulo={`Llegada del pedido N° ${n4(r.numero)}`} onCerrar={onCerrar}>
+      <label htmlFor="rf">Fecha de llegada</label>
+      <input id="rf" type="date" value={fecha} max={hoy} onChange={(e) => setFecha(e.target.value)} />
+      <div className="fila entre" style={{ marginTop: 12 }}>
+        <b>¿Cuánto llegó?</b>
+        <button className="sm" onClick={() => setCant(Object.fromEntries(r.items.filter((i) => falta(i) > 0).map((i) => [i.id, String(falta(i))])))}>Llegó todo</button>
+      </div>
+      {r.items.filter((i) => falta(i) > 0).map((i) => {
+        const m = mById[i.material_id]
+        return (
+          <div key={i.id} className="linea">
+            <div><b>{m?.nombre}</b><div className="mute">Pedido {num(i.cantidad)} {m?.unidad}{(i.recibido ?? 0) > 0 && ` · ya llegó ${num(i.recibido)}`}</div></div>
+            <div className="fila">
+              <input type="number" inputMode="decimal" step="any" min="0" aria-label={'Cantidad recibida de ' + m?.nombre} placeholder="0"
+                value={cant[i.id] ?? ''} onChange={(e) => setCant({ ...cant, [i.id]: e.target.value })} style={{ width: 130 }} />
+              <span className="mute">{m?.unidad}</span>
+            </div>
+          </div>
+        )
+      })}
+      <button className="pri ancho" style={{ marginTop: 14 }} onClick={guardar} disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar llegada'}</button>
+    </Modal>
   )
 }
 
@@ -142,19 +179,21 @@ function Pedidos({ reqs, mById, obraNombre, recargar, onEditar }: {
 type Linea = { material_id: string; cantidad: string; nota: string }
 
 function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
-  mats: Material[]; inicial: Requerimiento | null; obraId: string; onProductoNuevo: (m: Material) => void; onListo: () => void
+  mats: Material[]; inicial: Pedido | null; obraId: string; onProductoNuevo: (m: Material) => void; onListo: () => void
 }) {
+  const { hoy } = useSesion()
   const toast = useToast()
   const [q, setQ] = useState('')
   const [lineas, setLineas] = useState<Linea[]>(inicial?.items.map((i) => ({ material_id: i.material_id, cantidad: String(i.cantidad), nota: i.nota ?? '' })) ?? [])
-  const [fechaNec, setFechaNec] = useState(inicial?.fecha_necesaria ?? '')
+  const [llegada, setLlegada] = useState(inicial?.fecha_llegada ?? siguienteLaborable(hoy))
+  const [urgente, setUrgente] = useState(inicial?.urgente ?? false)
   const [nota, setNota] = useState(inicial?.nota ?? '')
   const [guardando, setGuardando] = useState(false)
   const [crear, setCrear] = useState(false)
-  const activos = useMemo(() => mats.filter((m) => m.estado !== 'inactivo'), [mats])
+  const activos = useMemo(() => mats.filter((m) => m.activo), [mats])
   const idx = useMemo(() => indexar(activos), [activos])
   const mById = useMemo(() => Object.fromEntries(mats.map((m) => [m.id, m])), [mats])
-  const resultados = useMemo(() => (q.trim().length >= 2 ? buscar(idx, q, 25) : []), [idx, q])
+  const resultados = useMemo(() => (q.trim().length >= 2 ? buscar(idx, q, 20) : []), [idx, q])
 
   function agregar(m: Material) {
     if (!lineas.some((l) => l.material_id === m.id)) setLineas([...lineas, { material_id: m.id, cantidad: '', nota: '' }])
@@ -164,12 +203,13 @@ function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
   const cambiar = (i: number, c: Partial<Linea>) => setLineas(lineas.map((l, k) => (k === i ? { ...l, ...c } : l)))
 
   async function guardar() {
-    const items: ReqItem[] = lineas.map((l) => ({ material_id: l.material_id, cantidad: Number(l.cantidad.replace(',', '.')), nota: l.nota.trim() || null }))
+    const items = lineas.map((l) => ({ material_id: l.material_id, cantidad: Number(l.cantidad.replace(',', '.')), nota: l.nota.trim() }))
     if (!items.length) return toast('Agrega al menos un material')
     if (items.some((i) => !(i.cantidad > 0))) return toast('Falta la cantidad de algún material')
+    if (!llegada) return toast('Elige la fecha en que debe llegar')
     setGuardando(true)
     try {
-      const r = await api<{ numero: number }>('guardarRequerimiento', { id: inicial?.id, obra_id: obraId, fecha_necesaria: fechaNec || null, nota: nota.trim() || null, items })
+      const r = await api<{ numero: number }>('guardarPedido', { id: inicial?.id, obra_id: obraId, fecha_llegada: llegada, urgente, nota, items })
       toast(inicial ? 'Pedido actualizado' : `Pedido N° ${n4(r.numero)} enviado`)
       onListo()
     } catch (e) { toast((e as Error).message) }
@@ -178,21 +218,20 @@ function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
 
   return (
     <>
-      <h2>{inicial ? `Editar pedido N° ${n4(inicial.numero)}` : 'Nuevo pedido de material'}</h2>
+      <h2>{inicial ? `Cambiar pedido N° ${n4(inicial.numero)}` : 'Nuevo pedido de material'}</h2>
       <div className="card">
         <label htmlFor="buscar">Buscar material</label>
-        <input id="buscar" type="search" autoComplete="off" placeholder="Ej.: cemento, varilla 12, tubo pvc 110…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input id="buscar" type="search" autoComplete="off" placeholder="Ej.: cemento, varilla 12, codo 110…" value={q} onChange={(e) => setQ(e.target.value)} />
         {q.trim().length >= 2 && (
           <div style={{ marginTop: 6 }}>
             {resultados.map((m) => (
               <button key={m.id} type="button" className="resultado" onClick={() => agregar(m)}>
                 {m.foto_id && <img src={urlFoto(m.foto_id, 120)!} alt="" />}
-                <span><b>{m.nombre}</b> {m.estado !== 'aprobado' && <span className={'chip ' + ESTADOS_MAT[m.estado][1]}>{ESTADOS_MAT[m.estado][0]}</span>}
-                  <span className="mute" style={{ display: 'block' }}>{m.codigo} · {m.unidad} · {m.categoria}</span></span>
+                <span><b>{m.nombre}</b><span className="mute" style={{ display: 'block' }}>{m.unidad} · {m.categoria}</span></span>
                 <span className="mas">+</span>
               </button>
             ))}
-            {resultados.length === 0 && <p className="mute">No encontré "{q}" en el catálogo.</p>}
+            {resultados.length === 0 && <p className="mute">No encontré “{q}”.</p>}
             <button type="button" className="sm" style={{ marginTop: 6 }} onClick={() => setCrear(true)}>No está en la lista: crear producto nuevo</button>
           </div>
         )}
@@ -206,11 +245,11 @@ function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
           return (
             <div key={l.material_id} className="linea">
               <div className="fila entre">
-                <div><b>{m?.nombre}</b><div className="mute">{m?.codigo}</div></div>
+                <b>{m?.nombre}</b>
                 <button type="button" className="sm peligro" aria-label={'Quitar ' + m?.nombre} onClick={() => setLineas(lineas.filter((_, k) => k !== i))}>Quitar</button>
               </div>
               <div className="fila">
-                <input id={'cant_' + l.material_id} aria-label="Cantidad" type="number" inputMode="decimal" step="any" min="0" placeholder="Cantidad"
+                <input id={'cant_' + l.material_id} aria-label={'Cantidad de ' + m?.nombre} type="number" inputMode="decimal" step="any" min="0" placeholder="Cantidad"
                   value={l.cantidad} onChange={(e) => cambiar(i, { cantidad: e.target.value })} style={{ width: 120 }} />
                 <span className="mute" style={{ minWidth: 48 }}>{m?.unidad}</span>
                 <input aria-label="Observación" placeholder="Observación (opcional)" value={l.nota} onChange={(e) => cambiar(i, { nota: e.target.value })} />
@@ -218,222 +257,161 @@ function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
             </div>
           )
         })}
-        <div className="grid2">
-          <div><label htmlFor="fnec">¿Para cuándo se necesita?</label><input id="fnec" type="date" min={hoy()} value={fechaNec} onChange={(e) => setFechaNec(e.target.value)} /></div>
-          <div><label htmlFor="nota">Nota del pedido</label><input id="nota" placeholder="Opcional" value={nota} onChange={(e) => setNota(e.target.value)} /></div>
+        <div className="grid2" style={{ marginTop: 8 }}>
+          <div>
+            <label htmlFor="fl">Debe llegar el</label>
+            <input id="fl" type="date" min={hoy} value={llegada} onChange={(e) => setLlegada(e.target.value)} />
+          </div>
+          <div>
+            <label>Prioridad</label>
+            <div className="fila">
+              <button type="button" className={'sm' + (!urgente ? ' pri' : '')} style={{ flex: 1, minHeight: 46 }} onClick={() => setUrgente(false)}>Normal</button>
+              <button type="button" className={'sm' + (urgente ? ' urgente' : '')} style={{ flex: 1, minHeight: 46 }} onClick={() => setUrgente(true)}>Urgente</button>
+            </div>
+          </div>
         </div>
-        <button className="pri ancho" style={{ marginTop: 14 }} disabled={guardando || !lineas.length} onClick={guardar}>
-          {guardando ? 'Enviando…' : inicial ? 'Guardar cambios' : 'Enviar pedido'}
-        </button>
+        <label htmlFor="nota">Nota para compras (opcional)</label>
+        <input id="nota" value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Para la losa del jueves…" />
+        <button className="pri ancho" style={{ marginTop: 14 }} onClick={guardar} disabled={guardando}>{guardando ? 'Enviando…' : inicial ? 'Guardar cambios' : 'Enviar pedido'}</button>
       </div>
-      {crear && <ProductoNuevo nombre={q} mats={mats} onCerrar={() => setCrear(false)} onCreado={(m) => { onProductoNuevo(m); agregar(m); setCrear(false) }} />}
+
+      {crear && <ProductoNuevo nombre={q} idx={idx} onCerrar={() => setCrear(false)}
+        onElegir={(m) => { setCrear(false); agregar(m) }}
+        onCreado={(m) => { onProductoNuevo(m); setCrear(false); agregar(m) }} />}
     </>
   )
 }
 
-function ProductoNuevo({ nombre: inicial, mats, onCerrar, onCreado }: { nombre: string; mats: Material[]; onCerrar: () => void; onCreado: (m: Material) => void }) {
+function ProductoNuevo({ nombre: inicial, idx, onCerrar, onElegir, onCreado }: {
+  nombre: string; idx: ReturnType<typeof indexar>; onCerrar: () => void; onElegir: (m: Material) => void; onCreado: (m: Material) => void
+}) {
   const toast = useToast()
-  const [nombre, setNombre] = useState(inicial.trim().replace(/^./, (c) => c.toUpperCase()))
+  const [nombre, setNombre] = useState(inicial)
   const [unidad, setUnidad] = useState('u')
-  const [categoria, setCategoria] = useState('Sin categoría')
   const [foto, setFoto] = useState<File | null>(null)
   const [guardando, setGuardando] = useState(false)
-  const categorias = useMemo(() => [...new Set(mats.map((m) => m.categoria || 'Sin categoría'))].sort(), [mats])
-  const parecidos = useMemo(() => (nombre.trim().length >= 3 ? buscar(indexar(mats.filter((m) => m.estado !== 'inactivo')), nombre, 5) : []), [nombre, mats])
+  // Busca parecidos palabra por palabra (basta que coincida una) para evitar duplicados.
+  const parecidos = useMemo(() => {
+    const vistos = new Map<string, Material>()
+    nombre.split(/\s+/).filter((w) => w.length >= 3).forEach((w) => buscar(idx, w, 4).forEach((m) => vistos.set(m.id, m)))
+    return [...vistos.values()].slice(0, 6)
+  }, [nombre, idx])
 
   async function guardar(e: React.FormEvent) {
     e.preventDefault()
-    if (!foto) return toast('Toma una foto de referencia del producto')
+    if (nombre.trim().length < 3) return toast('Escribe el nombre del producto')
     setGuardando(true)
     try {
-      const foto_id = await subirFoto(foto)
-      const m = await api<Material>('guardarMaterial', { fila: { nombre: nombre.trim(), unidad, categoria, foto_id } })
-      toast(`Producto ${m.codigo} creado. El administrador lo revisará.`)
-      onCreado(m)
+      const foto_id = foto ? await subirFoto(foto) : ''
+      onCreado(await api<Material>('crearMaterial', { nombre, unidad, foto_id }))
+      toast('Producto creado')
     } catch (err) { toast((err as Error).message) }
     setGuardando(false)
   }
   return (
     <Modal titulo="Producto nuevo" onCerrar={onCerrar}>
       <form onSubmit={guardar}>
-        <label htmlFor="pn_nombre">Nombre del producto</label>
-        <input id="pn_nombre" required minLength={3} value={nombre} onChange={(e) => setNombre(e.target.value)} placeholder="Ej.: Varilla corrugada 12 mm x 12 m" />
-        <p className="mute">Escribe marca, medida y presentación si las sabes.</p>
+        <label htmlFor="pn">Nombre del producto</label>
+        <input id="pn" value={nombre} onChange={(e) => setNombre(e.target.value)} placeholder="Ej.: Tubo PVC desagüe 110 mm x 3 m" required />
         {parecidos.length > 0 && (
-          <div className="card ambar" style={{ padding: 10 }}>
+          <div className="card ambar" style={{ marginTop: 10 }}>
             <b>¿Es alguno de estos?</b>
-            {parecidos.map((m) => <button key={m.id} type="button" className="resultado" onClick={() => onCreado(m)}><span>{m.nombre}<span className="mute" style={{ display: 'block' }}>{m.codigo} · {m.unidad}</span></span><span className="mas">Usar</span></button>)}
+            {parecidos.map((m) => (
+              <button key={m.id} type="button" className="resultado" onClick={() => onElegir(m)}>
+                <span><b>{m.nombre}</b><span className="mute" style={{ display: 'block' }}>{m.unidad}</span></span><span className="mas">usar</span>
+              </button>
+            ))}
           </div>
         )}
-        <div className="grid2">
-          <div><label htmlFor="pn_u">Unidad</label>
-            <select id="pn_u" value={unidad} onChange={(e) => setUnidad(e.target.value)}>{UNIDADES.map((u) => <option key={u}>{u}</option>)}</select></div>
-          <div><label htmlFor="pn_c">Categoría</label>
-            <select id="pn_c" value={categoria} onChange={(e) => setCategoria(e.target.value)}>{categorias.map((c) => <option key={c}>{c}</option>)}</select></div>
-        </div>
-        <label htmlFor="pn_f">Foto de referencia</label>
-        <input id="pn_f" type="file" accept="image/*" capture="environment" onChange={(e) => setFoto(e.target.files?.[0] ?? null)} />
-        {foto && <img src={URL.createObjectURL(foto)} alt="Vista previa" style={{ maxWidth: 160, borderRadius: 8, marginTop: 8 }} />}
-        <button className="pri ancho" style={{ marginTop: 14 }} disabled={guardando}>{guardando ? 'Guardando…' : 'Crear y agregar al pedido'}</button>
+        <label htmlFor="pu">Unidad</label>
+        <select id="pu" value={unidad} onChange={(e) => setUnidad(e.target.value)}>{UNIDADES.map((u) => <option key={u}>{u}</option>)}</select>
+        <label htmlFor="pf">Foto de referencia (opcional)</label>
+        <input id="pf" type="file" accept="image/*" capture="environment" onChange={(e) => setFoto(e.target.files?.[0] ?? null)} />
+        <button className="pri ancho" style={{ marginTop: 14 }} disabled={guardando}>{guardando ? 'Creando…' : 'Crear y agregar al pedido'}</button>
       </form>
     </Modal>
   )
 }
 
-// ------------------------------------------------------------------ catálogo (administrador)
+// ------------------------------------------------------------------ PDF consolidado
 
-function Catalogo({ mats, recargar }: { mats: Material[] | null; recargar: () => Promise<void> }) {
+function PdfPedidos({ obraNombre, peds, mById }: { obraNombre: string; peds: Pedido[] | null; mById: Record<string, Material> }) {
+  const { hoy, perfil } = useSesion()
   const toast = useToast()
-  const [q, setQ] = useState('')
-  const [filtro, setFiltro] = useState<EstadoMaterial | 'todos'>('nuevo')
-  const [edit, setEdit] = useState<Material | null>(null)
-  const [importando, setImportando] = useState('')
-  const [limite, setLimite] = useState(60)
-  const idx = useMemo(() => indexar(mats ?? []), [mats])
-  const cuenta = (e: EstadoMaterial) => (mats ?? []).filter((m) => m.estado === e).length
+  const [desde, setDesde] = useState(hoy)
+  const [hasta, setHasta] = useState(hoy)
+  const [soloFalta, setSoloFalta] = useState(true)
 
-  const lista = useMemo(() => {
-    const base = q.trim().length >= 2 ? buscar(idx, q, 200) : [...(mats ?? [])].sort((a, b) => a.nombre.localeCompare(b.nombre))
-    return base.filter((m) => filtro === 'todos' || m.estado === filtro)
-  }, [idx, q, filtro, mats])
+  const filas = useMemo(() => {
+    const g = new Map<string, { m?: Material; cantidad: number; llegada: string; urgente: boolean; pedidos: Set<number>; notas: Set<string> }>()
+    for (const r of peds ?? []) {
+      if (r.estado === 'anulado' || r.fecha < desde || r.fecha > hasta) continue
+      for (const i of r.items) {
+        const c = soloFalta ? i.cantidad - (i.recibido ?? 0) : i.cantidad
+        if (c <= 0) continue
+        const k = `${i.material_id}|${r.fecha_llegada}|${r.urgente}`
+        const o = g.get(k) ?? { m: mById[i.material_id], cantidad: 0, llegada: r.fecha_llegada, urgente: r.urgente, pedidos: new Set(), notas: new Set() }
+        o.cantidad += c; o.pedidos.add(r.numero); if (i.nota) o.notas.add(i.nota)
+        g.set(k, o)
+      }
+    }
+    return [...g.values()].sort((a, b) => Number(b.urgente) - Number(a.urgente) || a.llegada.localeCompare(b.llegada)
+      || (a.m?.categoria ?? '').localeCompare(b.m?.categoria ?? '') || (a.m?.nombre ?? '').localeCompare(b.m?.nombre ?? ''))
+  }, [peds, mById, desde, hasta, soloFalta])
+  const notas = (peds ?? []).filter((r) => r.estado !== 'anulado' && r.fecha >= desde && r.fecha <= hasta && r.nota).map((r) => `N° ${n4(r.numero)}: ${r.nota}`)
+  const tabla = filas.map((f, k) => [k + 1, f.m?.codigo ?? '', f.m?.nombre ?? '', f.m?.unidad ?? '', num(f.cantidad), fechaCorta(f.llegada), f.urgente ? 'URGENTE' : 'Normal',
+    [...f.pedidos].sort((a, b) => a - b).map(n4).join(', '), [...f.notas].join(' · ')])
+  const periodo = desde === hasta ? fechaCorta(desde) : `${fechaCorta(desde)} al ${fechaCorta(hasta)}`
 
-  async function aprobar(m: Material) {
-    try { await api('guardarMaterial', { fila: { ...m, estado: 'aprobado' } }); toast(`${m.codigo} aprobado`); recargar() }
-    catch (e) { toast((e as Error).message) }
-  }
-
-  async function importar(file: File) {
-    setImportando('Leyendo el archivo…')
+  async function pdf() {
     try {
-      const { leerHojas } = await import('../lib/hojas')
-      const filas = filasCatalogo(await leerHojas(file))
-      if (!filas.length) throw new Error('No encontré las columnas "Código" y "Nombre único" en el archivo')
-      setImportando(`Subiendo ${filas.length} productos… (puede tardar un minuto)`)
-      const r = await api<{ nuevos: number; actualizados: number; revision: number; excluidos: number; unidos: number }>('importarMateriales', { filas })
-      toast(`Catálogo cargado: ${r.nuevos} nuevos, ${r.actualizados} actualizados, ${r.revision} por revisar, ${r.unidos} unidos, ${r.excluidos} excluidos`)
-      await recargar()
-      setFiltro('revision')
-    } catch (e) { toast((e as Error).message) }
-    setImportando('')
+      const { pdfTabla } = await import('../lib/pdf')
+      await pdfTabla({
+        titulo: 'Material solicitado', horizontal: true, archivo: `Material-solicitado_${desde}_${hasta}.pdf`,
+        lineas: [`Obra: ${obraNombre}`, `Pedidos del ${periodo}`, soloFalta ? 'Solo lo que falta llegar' : 'Todo lo pedido', `Generado por ${perfil?.nombre ?? ''}`],
+        cabecera: ['#', 'Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', 'Pedido N°', 'Observación'],
+        filas: tabla, derecha: [4], resaltar: (f) => f[6] === 'URGENTE',
+        pie: notas.length ? 'Notas de los pedidos:\n' + notas.join('\n') : undefined,
+      })
+    } catch { toast('No se pudo generar el PDF') }
+  }
+  function excel() {
+    descargarTexto(`Material-solicitado_${desde}_${hasta}.csv`, csv([
+      ['Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', 'Pedido N°', 'Observación'],
+      ...filas.map((f) => [f.m?.codigo, f.m?.nombre, f.m?.unidad, f.cantidad, f.llegada, f.urgente ? 'Urgente' : 'Normal', [...f.pedidos].map(n4).join(', '), [...f.notas].join(' · ')]),
+    ]))
   }
 
-  if (mats === null) return <p className="vacio">Cargando catálogo…</p>
+  if (peds === null) return <p className="vacio">Cargando pedidos…</p>
   return (
     <>
-      <h2>Catálogo de materiales</h2>
+      <h2>Material solicitado</h2>
       <div className="card">
-        <p className="mute" style={{ marginTop: 0 }}>
-          {mats.length} productos · {cuenta('aprobado')} aprobados · {cuenta('revision')} por revisar · {cuenta('nuevo')} nuevos del bodeguero.
-          Para cargar o actualizar el catálogo sube el Excel del borrador (o un CSV con las mismas columnas). Cada fila se busca por su código.
-        </p>
-        <label className="fila" style={{ margin: 0 }}>
-          <input type="file" accept=".xlsx,.csv" disabled={!!importando} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) importar(f) }} />
-        </label>
-        {importando && <p className="chip ambar">{importando}</p>}
+        <p className="mute" style={{ marginTop: 0 }}>Une todos los pedidos de las fechas elegidas en una sola tabla. Si el mismo material se pidió varias veces para la misma fecha, se suma.</p>
+        <div className="grid2">
+          <div><label htmlFor="pd">Pedidos desde</label><input id="pd" type="date" value={desde} onChange={(e) => setDesde(e.target.value)} /></div>
+          <div><label htmlFor="ph">Hasta</label><input id="ph" type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} /></div>
+        </div>
+        <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={soloFalta} onChange={(e) => setSoloFalta(e.target.checked)} /> Solo lo que falta llegar</label>
+        <div className="fila" style={{ marginTop: 10 }}>
+          <button className="pri" style={{ flex: 1 }} onClick={pdf} disabled={!filas.length}>Descargar PDF</button>
+          <button style={{ flex: 1 }} onClick={excel} disabled={!filas.length}>Excel</button>
+        </div>
       </div>
-
-      <div className="fila envolver">
-        <input type="search" aria-label="Buscar en el catálogo" placeholder="Buscar…" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 2, minWidth: 180 }} />
-        <select aria-label="Estado" value={filtro} onChange={(e) => setFiltro(e.target.value as EstadoMaterial | 'todos')} style={{ flex: 1, minWidth: 150 }}>
-          <option value="nuevo">Nuevos ({cuenta('nuevo')})</option>
-          <option value="revision">Por revisar ({cuenta('revision')})</option>
-          <option value="aprobado">Aprobados ({cuenta('aprobado')})</option>
-          <option value="inactivo">Inactivos ({cuenta('inactivo')})</option>
-          <option value="todos">Todos</option>
-        </select>
-      </div>
-      <div className="card" style={{ marginTop: 10 }}>
-        {lista.slice(0, limite).map((m) => (
-          <div key={m.id} className="fila entre" style={{ padding: '8px 0', borderTop: '1px solid var(--linea)' }}>
-            {m.foto_id && <a href={urlFoto(m.foto_id, 1600)!} target="_blank" rel="noreferrer"><img className="foto" src={urlFoto(m.foto_id, 160)!} alt={'Foto de ' + m.nombre} /></a>}
-            <div style={{ flex: 1 }}>
-              <b>{m.nombre}</b> <span className={'chip ' + ESTADOS_MAT[m.estado][1]}>{ESTADOS_MAT[m.estado][0]}</span>
-              <div className="mute">{m.codigo} · {m.unidad} · {m.categoria}{m.ultimo_precio ? ` · $${num(m.ultimo_precio, 4)}` : ''}{m.ultimo_proveedor ? ` · ${m.ultimo_proveedor}` : ''}</div>
-              {m.sinonimos && <div className="mute" style={{ fontSize: 12 }}>También: {m.sinonimos}</div>}
-            </div>
-            <div className="fila">
-              {(m.estado === 'nuevo' || m.estado === 'revision') && <button className="sm pri" onClick={() => aprobar(m)}>Aprobar</button>}
-              <button className="sm" onClick={() => setEdit(m)}>Editar</button>
-            </div>
-          </div>
-        ))}
-        {lista.length === 0 && <p className="vacio">Nada en esta lista.</p>}
-        {lista.length > limite && <button className="ancho" onClick={() => setLimite(limite + 100)}>Ver más ({lista.length - limite})</button>}
-      </div>
-      {edit && <EditarMaterial m={edit} mats={mats} onCerrar={() => setEdit(null)} onListo={() => { setEdit(null); recargar() }} />}
+      {filas.length === 0 ? <p className="vacio">No hay material pedido en esas fechas.</p> : (
+        <div className="card scroll">
+          <table>
+            <thead><tr><th>Material</th><th className="n">Cantidad</th><th>Llega</th></tr></thead>
+            <tbody>{filas.map((f, k) => (
+              <tr key={k} className={f.urgente ? 'urgente' : ''}>
+                <td>{f.m?.nombre}<div className="mute">Pedido {[...f.pedidos].map(n4).join(', ')}{f.notas.size > 0 && ' · ' + [...f.notas].join(' · ')}</div></td>
+                <td className="n">{num(f.cantidad)} {f.m?.unidad}</td>
+                <td>{fechaCorta(f.llegada)}{f.urgente && <div><span className="chip rojo">Urgente</span></div>}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
     </>
   )
-}
-
-function EditarMaterial({ m, mats, onCerrar, onListo }: { m: Material; mats: Material[]; onCerrar: () => void; onListo: () => void }) {
-  const toast = useToast()
-  const [v, setV] = useState({ nombre: m.nombre, categoria: m.categoria ?? '', unidad: m.unidad ?? '', estado: m.estado, sinonimos: m.sinonimos ?? '' })
-  const [unirCon, setUnirCon] = useState('')
-  const categorias = useMemo(() => [...new Set(mats.map((x) => x.categoria || 'Sin categoría'))].sort(), [mats])
-  const destino = useMemo(() => {
-    const c = unirCon.trim().toUpperCase()
-    return c ? mats.find((x) => x.codigo.toUpperCase() === c || x.codigo.toUpperCase() === 'MAT-' + c.padStart(4, '0')) ?? null : null
-  }, [unirCon, mats])
-
-  async function guardar(e: React.FormEvent) {
-    e.preventDefault()
-    try { await api('guardarMaterial', { fila: { id: m.id, ...v } }); toast('Guardado'); onListo() } catch (err) { toast((err as Error).message) }
-  }
-  async function unir() {
-    if (!destino) return
-    try { await api('unirMaterial', { de: m.id, a: destino.id }); toast(`${m.codigo} unido a ${destino.codigo}`); onListo() } catch (err) { toast((err as Error).message) }
-  }
-  return (
-    <Modal titulo={`Editar ${m.codigo}`} onCerrar={onCerrar}>
-      <form onSubmit={guardar}>
-        {m.foto_id && <img src={urlFoto(m.foto_id, 600)!} alt={'Foto de ' + m.nombre} style={{ maxWidth: '100%', borderRadius: 8 }} />}
-        <label htmlFor="em_n">Nombre único</label>
-        <input id="em_n" required value={v.nombre} onChange={(e) => setV({ ...v, nombre: e.target.value })} />
-        <div className="grid2">
-          <div><label htmlFor="em_u">Unidad</label><input id="em_u" list="unidades" value={v.unidad} onChange={(e) => setV({ ...v, unidad: e.target.value })} /></div>
-          <div><label htmlFor="em_c">Categoría</label><input id="em_c" list="categorias" value={v.categoria} onChange={(e) => setV({ ...v, categoria: e.target.value })} /></div>
-        </div>
-        <datalist id="unidades">{UNIDADES.map((u) => <option key={u} value={u} />)}</datalist>
-        <datalist id="categorias">{categorias.map((c) => <option key={c} value={c} />)}</datalist>
-        <label htmlFor="em_e">Estado</label>
-        <select id="em_e" value={v.estado} onChange={(e) => setV({ ...v, estado: e.target.value as EstadoMaterial })}>
-          {(Object.keys(ESTADOS_MAT) as EstadoMaterial[]).map((k) => <option key={k} value={k}>{ESTADOS_MAT[k][0]}</option>)}
-        </select>
-        <label htmlFor="em_s">Otros nombres (separados por " | ")</label>
-        <textarea id="em_s" rows={2} value={v.sinonimos} onChange={(e) => setV({ ...v, sinonimos: e.target.value })} />
-        <button className="pri ancho" style={{ marginTop: 14 }}>Guardar</button>
-      </form>
-      <div className="card ambar" style={{ marginTop: 14 }}>
-        <b>¿Es el mismo producto que otro?</b>
-        <p className="mute">Escribe el código del que se queda. Este pasará a ser un nombre alternativo de ese y sus pedidos se moverán allá.</p>
-        <div className="fila">
-          <input aria-label="Código del producto que se queda" placeholder="MAT-0123" value={unirCon} onChange={(e) => setUnirCon(e.target.value)} />
-          <BotonConfirmar className="" onConfirmar={unir}>Unir</BotonConfirmar>
-        </div>
-        {unirCon && <p className="mute">{destino ? `Se unirá con: ${destino.nombre}` : 'No encuentro ese código'}</p>}
-      </div>
-    </Modal>
-  )
-}
-
-/** Convierte las hojas del Excel del borrador en filas para importar (todas las hojas con "Código" y "Nombre único"). */
-function filasCatalogo(hojas: Record<string, string[][]>) {
-  const out: Record<string, string>[] = []
-  const campos: [string, (h: string) => boolean][] = [
-    ['codigo', (h) => h === 'codigo'], ['nombre', (h) => h.startsWith('nombre unico')], ['categoria', (h) => h === 'categoria'],
-    ['unidad', (h) => h === 'unidad'], ['incluir', (h) => h === 'incluir'], ['unir', (h) => h.startsWith('unir con')],
-    ['revisar', (h) => h === 'revisar'], ['precio', (h) => h.startsWith('ultimo precio')], ['proveedor', (h) => h === 'ultimo proveedor'],
-    ['fecha', (h) => h.startsWith('fecha ultima')], ['nombres', (h) => h.startsWith('nombres en facturas')],
-  ]
-  for (const filas of Object.values(hojas)) {
-    const iCab = filas.findIndex((f) => f && f.some((c) => normalizar(c) === 'codigo') && f.some((c) => normalizar(c).startsWith('nombre unico')))
-    if (iCab < 0) continue
-    const cab = filas[iCab].map(normalizar)
-    const pos = Object.fromEntries(campos.map(([k, t]) => [k, cab.findIndex(t)]))
-    for (const f of filas.slice(iCab + 1)) {
-      if (!f || !f[pos.codigo]) continue
-      out.push(Object.fromEntries(campos.map(([k]) => [k, pos[k] >= 0 ? String(f[pos[k]] ?? '').trim() : ''])))
-    }
-  }
-  return out
 }

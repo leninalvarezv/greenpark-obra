@@ -4,10 +4,11 @@
  * La hoja de cálculo es la base de datos: cada pestaña es una tabla.
  * La app (GitHub Pages) llama a este script con POST y un JSON { accion, token, ...datos }.
  *
- * Instalación: ver README del repositorio (sección "Google Sheets").
+ * Al publicar una versión nueva no hace falta ejecutar nada: con la primera petición
+ * el script ordena las pestañas (migración) según VERSION.
  */
 
-const VERSION = 1
+const VERSION = 2
 // Hoja de cálculo que sirve de base de datos. La primera vez el script la crea en la cuenta
 // que lo publica y guarda su id en las propiedades del script (ID_HOJA).
 let LIBRO_CACHE = null
@@ -22,25 +23,40 @@ const libro = function () {
   }
   return LIBRO_CACHE
 }
-const DURACION_SESION_HORAS = 24 * 14
+const DURACION_SESION_HORAS = 24 * 30
+/** Jornada de 7:00 a 12:00 y de 13:00 a 17:00. */
+const HORAS_JORNADA = 9
 
 const TABLAS = {
-  Usuarios: ['id', 'usuario', 'nombre', 'rol', 'hash', 'sal', 'activo', 'obras', 'creado_en'],
+  Usuarios: ['id', 'usuario', 'nombre', 'permisos', 'obras', 'activo', 'hash', 'sal', 'creado_en'],
   Sesiones: ['token', 'usuario_id', 'expira'],
-  Obras: ['id', 'nombre', 'ubicacion', 'cliente', 'activa', 'creado_en'],
-  Trabajadores: ['id', 'nombre', 'cedula', 'cargo', 'telefono', 'activo', 'creado_en'],
-  Rubros: ['id', 'obra_id', 'codigo', 'nombre', 'unidad', 'cantidad_presupuestada', 'precio_unitario', 'rendimiento_referencia', 'activo'],
-  Jornadas: ['id', 'obra_id', 'fecha', 'estado', 'clima', 'observaciones', 'abierta_por', 'abierta_en', 'cerrada_por', 'cerrada_en'],
-  Cuadrillas: ['id', 'jornada_id', 'obra_id', 'fecha', 'rubro_id', 'frente', 'actividad', 'avance', 'foto_id', 'nota_cierre', 'creado_en'],
-  Miembros: ['cuadrilla_id', 'trabajador_id', 'horas', 'avance_manual', 'obra_id', 'fecha'],
-  // Bodega (siguiente entrega) e inventario futuro
-  Materiales: ['id', 'codigo', 'nombre', 'categoria', 'unidad', 'sinonimos', 'foto_id', 'estado', 'ultimo_precio', 'ultimo_proveedor', 'fecha_ultima_compra', 'creado_por', 'creado_en'],
-  Requerimientos: ['id', 'numero', 'obra_id', 'fecha', 'fecha_necesaria', 'estado', 'nota', 'creado_por', 'creado_en', 'enviado_en'],
-  RequerimientoItems: ['id', 'requerimiento_id', 'material_id', 'cantidad', 'nota'],
-  Movimientos: ['id', 'obra_id', 'material_id', 'tipo', 'cantidad', 'costo_unitario', 'referencia', 'fecha', 'creado_por', 'creado_en'],
+  Obras: ['id', 'nombre', 'ubicacion', 'activa', 'creado_en'],
+  Trabajadores: ['id', 'nombre', 'cargo', 'activo', 'creado_en'],
+  Actividades: ['id', 'nombre', 'unidad', 'activo', 'creado_en'],
+  // Jornada: en la mañana se arma cada grupo (actividad + personas); en la tarde se anota la cantidad hecha.
+  Grupos: ['id', 'obra_id', 'fecha', 'actividad_id', 'lugar', 'cantidad', 'nota', 'foto_id', 'creado_por', 'creado_en', 'avance_por', 'avance_en'],
+  GrupoPersonas: ['grupo_id', 'trabajador_id', 'horas', 'obra_id', 'fecha'],
+  // Bodega
+  Materiales: ['id', 'codigo', 'nombre', 'categoria', 'unidad', 'sinonimos', 'foto_id', 'activo', 'creado_por', 'creado_en'],
+  Pedidos: ['id', 'numero', 'obra_id', 'fecha', 'fecha_llegada', 'urgente', 'estado', 'nota', 'creado_por', 'creado_en'],
+  PedidoItems: ['id', 'pedido_id', 'material_id', 'cantidad', 'recibido', 'nota'],
+  Recepciones: ['id', 'pedido_id', 'item_id', 'material_id', 'cantidad', 'fecha', 'creado_por', 'creado_en'],
 }
-const NUMERICOS = ['cantidad_presupuestada', 'precio_unitario', 'rendimiento_referencia', 'avance', 'horas', 'avance_manual', 'ultimo_precio', 'cantidad', 'costo_unitario', 'numero']
-const BOOLEANOS = ['activo', 'activa']
+const NUMERICOS = ['cantidad', 'horas', 'recibido', 'numero']
+const BOOLEANOS = ['activo', 'activa', 'urgente']
+/** Pestañas de la versión anterior. Se borran si están vacías; si tienen datos se renombran "Antiguo - …". */
+const OBSOLETAS = ['Jornadas', 'Cuadrillas', 'Miembros', 'Movimientos', 'Requerimientos', 'RequerimientoItems']
+
+const PERMISOS = ['jornada', 'corregir', 'personal', 'informes', 'pedir', 'recibir', 'compras', 'admin']
+
+const ACTIVIDADES_BASE = [
+  ['Replanteo y nivelación', 'm2'], ['Excavación manual', 'm3'], ['Relleno compactado', 'm3'],
+  ['Replantillo de hormigón', 'm2'], ['Armado de acero de refuerzo', 'kg'], ['Encofrado', 'm2'],
+  ['Fundición de hormigón', 'm3'], ['Mampostería de bloque', 'm2'], ['Enlucido', 'm2'],
+  ['Contrapiso', 'm2'], ['Masillado de piso', 'm2'], ['Cerámica y porcelanato', 'm2'],
+  ['Empaste y pintura', 'm2'], ['Gypsum y tumbado', 'm2'], ['Instalaciones sanitarias', 'pto'],
+  ['Instalaciones eléctricas', 'pto'], ['Desalojo de material', 'm3'], ['Tareas varias', 'h'],
+]
 
 // ------------------------------------------------------------------ entrada
 
@@ -49,7 +65,7 @@ function doGet() {
   return json({ ok: true, app: 'greenpark-obra', version: VERSION })
 }
 
-/** Instala las pestañas la primera vez que llega una petición (por si no se ejecutó instalar() desde el editor). */
+/** Instala o migra las pestañas con la primera petición de cada versión. */
 function asegurarInstalacion() {
   const props = PropertiesService.getScriptProperties()
   if (props.getProperty('INSTALADO') === String(VERSION)) return
@@ -78,29 +94,64 @@ function json(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON)
 }
 
-/** Ejecutar una vez desde el editor: crea las pestañas y la carpeta de fotos. */
+/** Crea las pestañas que falten y pasa las existentes a las columnas de esta versión. */
 function instalar() {
   const ss = libro()
   if (ss.getName() !== 'Greenpark obra - datos') ss.rename('Greenpark obra - datos')
   Object.keys(TABLAS).forEach(function (nombre) {
     let h = ss.getSheetByName(nombre)
-    if (!h) h = ss.insertSheet(nombre)
     const cab = TABLAS[nombre]
+    if (!h) h = ss.insertSheet(nombre)
+    else migrarPestana(h, nombre)
+    h.getRange('A:Z').setNumberFormat('@') // todo como texto: evita que Sheets cambie fechas o códigos
     h.getRange(1, 1, 1, cab.length).setValues([cab]).setFontWeight('bold').setBackground('#3c6b47').setFontColor('#ffffff')
     h.setFrozenRows(1)
-    h.getRange('A:Z').setNumberFormat('@') // todo como texto: evita que Sheets cambie fechas o códigos
   })
-  const hoja1 = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1')
-  if (hoja1 && ss.getSheets().length > 1) ss.deleteSheet(hoja1)
+  // Los rubros con presupuesto y rendimiento ya no se usan: se reemplazan por actividades simples.
+  const rubros = ss.getSheetByName('Rubros')
+  if (rubros) ss.deleteSheet(rubros)
+  OBSOLETAS.forEach(function (nombre) {
+    const h = ss.getSheetByName(nombre)
+    if (!h) return
+    if (h.getLastRow() <= 1) ss.deleteSheet(h)
+    else h.setName('Antiguo - ' + nombre)
+  })
+  ;['Hoja 1', 'Sheet1'].forEach(function (n) { const h = ss.getSheetByName(n); if (h && ss.getSheets().length > 1) ss.deleteSheet(h) })
+  if (leer('Actividades').length === 0) {
+    insertarVarios('Actividades', ACTIVIDADES_BASE.map(function (a) { return { id: uuid(), nombre: a[0], unidad: a[1], activo: true, creado_en: ahora() } }))
+  }
   carpetaFotos()
   return 'Listo'
+}
+
+/** Reescribe una pestaña con las columnas nuevas, tomando cada dato por el nombre de su columna. */
+function migrarPestana(h, nombre) {
+  const cab = TABLAS[nombre]
+  const ancho = Math.max(1, h.getLastColumn())
+  const viejas = h.getRange(1, 1, 1, ancho).getValues()[0].map(String)
+  while (viejas.length && !viejas[viejas.length - 1]) viejas.pop()
+  if (viejas.join('|') === cab.join('|')) return
+  const n = h.getLastRow()
+  const filas = n > 1 ? h.getRange(2, 1, n - 1, viejas.length).getValues() : []
+  const nuevas = filas.map(function (f) {
+    const o = {}
+    viejas.forEach(function (c, j) { o[c] = f[j] })
+    if (nombre === 'Usuarios' && !o.permisos) {
+      o.permisos = o.rol === 'admin' ? 'admin' : o.rol === 'bodeguero' ? 'pedir,recibir' : o.rol === 'residente' ? 'jornada,personal,informes,pedir' : ''
+    }
+    if (nombre === 'Materiales' && (o.activo === undefined || o.activo === '')) o.activo = o.estado === 'inactivo' ? 'false' : 'true'
+    return cab.map(function (c) { return o[c] === undefined ? '' : aCelda(o[c] instanceof Date ? o[c].toISOString() : o[c]) })
+  })
+  h.clear()
+  h.getRange(1, 1, 1, cab.length).setValues([cab])
+  if (nuevas.length) h.getRange(2, 1, nuevas.length, cab.length).setNumberFormat('@').setValues(nuevas)
 }
 
 // ------------------------------------------------------------------ tablas
 
 function hoja(nombre) {
   const h = libro().getSheetByName(nombre)
-  if (!h) throw new Error('Falta la pestaña ' + nombre + '. Ejecuta instalar().')
+  if (!h) throw new Error('Falta la pestaña ' + nombre)
   return h
 }
 
@@ -117,7 +168,7 @@ function leer(nombre) {
 }
 
 function desdeCelda(c, v) {
-  if (v === '' || v === null) return null
+  if (v === '' || v === null || v === undefined) return null
   if (NUMERICOS.indexOf(c) >= 0) return Number(v)
   if (BOOLEANOS.indexOf(c) >= 0) return v === true || v === 'TRUE' || v === 'true' || v === 'si'
   if (v instanceof Date) return Utilities.formatDate(v, 'America/Guayaquil', 'yyyy-MM-dd')
@@ -130,14 +181,21 @@ function aCelda(v) {
 }
 
 function insertar(nombre, obj) {
-  const cab = TABLAS[nombre]
-  hoja(nombre).appendRow(cab.map(function (c) { return aCelda(obj[c]) }))
+  insertarVarios(nombre, [obj])
   return obj
+}
+
+function insertarVarios(nombre, objs) {
+  if (!objs.length) return
+  const cab = TABLAS[nombre]
+  const h = hoja(nombre)
+  h.getRange(h.getLastRow() + 1, 1, objs.length, cab.length)
+    .setValues(objs.map(function (o) { return cab.map(function (c) { return aCelda(o[c]) }) }))
 }
 
 function actualizar(nombre, fila, cambios) {
   const cab = TABLAS[nombre]
-  const nuevo = {}
+  const nuevo = { _fila: fila._fila }
   cab.forEach(function (c) { nuevo[c] = c in cambios ? cambios[c] : fila[c] })
   hoja(nombre).getRange(fila._fila, 1, 1, cab.length).setValues([cab.map(function (c) { return aCelda(nuevo[c]) })])
   return nuevo
@@ -150,6 +208,15 @@ function borrar(nombre, cond) {
     .forEach(function (r) { h.deleteRow(r) })
 }
 
+/** Reemplaza todo el contenido de una pestaña de una vez. */
+function reescribir(nombre, objs) {
+  const cab = TABLAS[nombre]
+  const h = hoja(nombre)
+  const n = h.getLastRow()
+  if (n > 1) h.getRange(2, 1, n - 1, cab.length).clearContent()
+  if (objs.length) h.getRange(2, 1, objs.length, cab.length).setValues(objs.map(function (o) { return cab.map(function (c) { return aCelda(o[c]) }) }))
+}
+
 function porId(nombre, id) {
   const f = leer(nombre).filter(function (x) { return x.id === id })[0]
   if (!f) throw new Error('No existe el registro')
@@ -159,14 +226,16 @@ function porId(nombre, id) {
 const uuid = function () { return Utilities.getUuid() }
 const ahora = function () { return new Date().toISOString() }
 const limpiar = function (o) { const c = Object.assign({}, o); delete c._fila; delete c.hash; delete c.sal; return c }
+function hoyEc() { return Utilities.formatDate(new Date(), 'America/Guayaquil', 'yyyy-MM-dd') }
+const esFecha = function (s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) }
 
 function conBloqueo(fn) {
   const l = LockService.getScriptLock()
-  l.waitLock(20000)
+  l.waitLock(25000)
   try { return fn() } finally { l.releaseLock() }
 }
 
-// ------------------------------------------------------------------ usuarios y sesión
+// ------------------------------------------------------------------ usuarios, sesión y permisos
 
 function hashClave(clave, sal) {
   let h = sal + clave
@@ -176,21 +245,34 @@ function hashClave(clave, sal) {
   return h
 }
 
+const lista = function (s) { return String(s || '').split(',').map(function (x) { return x.trim() }).filter(String) }
+
 function sesion(token) {
   if (!token) throw new Error('Sesión vencida')
   const s = leer('Sesiones').filter(function (x) { return x.token === token })[0]
   if (!s || new Date(s.expira) < new Date()) throw new Error('Sesión vencida')
   const u = leer('Usuarios').filter(function (x) { return x.id === s.usuario_id })[0]
   if (!u || !u.activo) throw new Error('Usuario desactivado')
-  u.obrasLista = (u.obras || '').split(',').filter(String)
+  u.permisosLista = lista(u.permisos)
+  u.obrasLista = lista(u.obras)
   return u
 }
 
-function exigir(yo, roles) {
-  if (roles.indexOf(yo.rol) < 0) throw new Error('No tienes permiso para esto')
+function puede(yo, permiso) { return yo.permisosLista.indexOf('admin') >= 0 || yo.permisosLista.indexOf(permiso) >= 0 }
+function exigir(yo) {
+  const ps = Array.prototype.slice.call(arguments, 1)
+  if (!ps.some(function (p) { return puede(yo, p) })) throw new Error('No tienes permiso para esto')
 }
 function enObra(yo, obraId) {
-  if (yo.rol !== 'admin' && yo.obrasLista.indexOf(obraId) < 0) throw new Error('No tienes acceso a esta obra')
+  if (!obraId) throw new Error('Falta la obra')
+  if (!puede(yo, 'admin') && yo.obrasLista.indexOf(obraId) < 0) throw new Error('No tienes acceso a esta obra')
+}
+/** Con "jornada" se registra el día de hoy; los días anteriores necesitan "corregir". */
+function fechaEditable(yo, fecha) {
+  if (!esFecha(fecha)) throw new Error('Fecha no válida')
+  const hoy = hoyEc()
+  if (fecha > hoy) throw new Error('No se puede registrar un día que todavía no llega')
+  if (fecha < hoy && !puede(yo, 'corregir')) throw new Error('Solo puedes registrar el día de hoy. Pide el permiso "Corregir días pasados".')
 }
 
 // ------------------------------------------------------------------ fotos en Drive
@@ -208,8 +290,6 @@ function carpetaFotos() {
 
 // ------------------------------------------------------------------ acciones
 
-const EDITORES = ['admin', 'residente']
-
 const ACCIONES = {
   /** El primer usuario que entra cuando la hoja Usuarios está vacía queda como administrador. */
   login: function (p) {
@@ -220,10 +300,9 @@ const ACCIONES = {
       let u = usuarios.filter(function (x) { return x.usuario === usuario })[0]
       if (!u && usuarios.length === 0) {
         const sal = uuid()
-        u = insertar('Usuarios', { id: uuid(), usuario: usuario, nombre: usuario, rol: 'admin', hash: hashClave(p.clave, sal), sal: sal, activo: true, obras: '', creado_en: ahora() })
+        u = insertar('Usuarios', { id: uuid(), usuario: usuario, nombre: usuario, permisos: 'admin', obras: '', activo: true, hash: hashClave(p.clave, sal), sal: sal, creado_en: ahora() })
       }
       if (!u || !u.activo || hashClave(p.clave, u.sal) !== u.hash) throw new Error('Usuario o contraseña incorrectos')
-      // limpia sesiones vencidas y crea una nueva
       borrar('Sesiones', function (s) { return new Date(s.expira) < new Date() })
       const token = uuid() + uuid()
       insertar('Sesiones', { token: token, usuario_id: u.id, expira: new Date(Date.now() + DURACION_SESION_HORAS * 3600e3).toISOString() })
@@ -234,8 +313,11 @@ const ACCIONES = {
   salir: function (p) { borrar('Sesiones', function (s) { return s.token === p.token }); return true },
 
   inicio: function (p, yo) {
-    const obras = leer('Obras').filter(function (o) { return yo.rol === 'admin' || yo.obrasLista.indexOf(o.id) >= 0 })
-    return { perfil: limpiar(yo), obras: obras.map(limpiar) }
+    const obras = leer('Obras').filter(function (o) { return puede(yo, 'admin') || yo.obrasLista.indexOf(o.id) >= 0 })
+    const perfil = limpiar(yo)
+    perfil.permisos = puede(yo, 'admin') ? PERMISOS.slice() : yo.permisosLista
+    delete perfil.permisosLista; delete perfil.obrasLista
+    return { perfil: perfil, obras: obras.map(limpiar), hoy: hoyEc(), horas_jornada: HORAS_JORNADA }
   },
 
   cambiarClave: function (p, yo) {
@@ -245,63 +327,68 @@ const ACCIONES = {
     return conBloqueo(function () { actualizar('Usuarios', yo, { hash: hashClave(p.nueva, sal), sal: sal }); return true })
   },
 
-  // --- catálogos de la obra
+  // --- personal y actividades
   catalogos: function (p, yo) {
-    exigir(yo, EDITORES)
-    if (p.obra_id) enObra(yo, p.obra_id)
-    return {
-      trabajadores: leer('Trabajadores').map(limpiar),
-      rubros: p.obra_id ? leer('Rubros').filter(function (r) { return r.obra_id === p.obra_id }).map(limpiar) : [],
-    }
-  },
-
-  guardarObra: function (p, yo) {
-    exigir(yo, ['admin'])
-    return conBloqueo(function () {
-      const o = { nombre: p.fila.nombre, ubicacion: p.fila.ubicacion, cliente: p.fila.cliente, activa: p.fila.activa !== false }
-      if (p.fila.id) return limpiar(actualizar('Obras', porId('Obras', p.fila.id), o))
-      return insertar('Obras', Object.assign({ id: uuid(), creado_en: ahora() }, o))
-    })
+    exigir(yo, 'jornada', 'informes', 'personal')
+    return { trabajadores: leer('Trabajadores').map(limpiar), actividades: leer('Actividades').map(limpiar) }
   },
 
   guardarTrabajador: function (p, yo) {
-    exigir(yo, EDITORES)
+    exigir(yo, 'personal')
+    const f = p.fila || {}
+    const nombre = String(f.nombre || '').trim()
+    if (nombre.length < 3) throw new Error('Escribe el nombre del trabajador')
     return conBloqueo(function () {
-      const f = p.fila
-      const o = { nombre: f.nombre, cedula: f.cedula, cargo: f.cargo, telefono: f.telefono, activo: f.activo !== false }
+      const o = { nombre: nombre, cargo: String(f.cargo || '').trim(), activo: f.activo !== false }
       if (f.id) return limpiar(actualizar('Trabajadores', porId('Trabajadores', f.id), o))
+      if (leer('Trabajadores').some(function (t) { return normalizar(t.nombre) === normalizar(nombre) })) throw new Error('Ya existe un trabajador con ese nombre')
       return insertar('Trabajadores', Object.assign({ id: uuid(), creado_en: ahora() }, o))
     })
   },
 
-  guardarRubro: function (p, yo) {
-    exigir(yo, EDITORES)
-    enObra(yo, p.fila.obra_id)
+  guardarActividad: function (p, yo) {
+    exigir(yo, 'personal')
+    const f = p.fila || {}
+    const nombre = String(f.nombre || '').trim()
+    const unidad = String(f.unidad || '').trim()
+    if (nombre.length < 3) throw new Error('Escribe el nombre de la actividad')
+    if (!unidad) throw new Error('Escribe la unidad (m2, m3, kg, pto…)')
     return conBloqueo(function () {
-      const f = p.fila
-      const o = { obra_id: f.obra_id, codigo: f.codigo, nombre: f.nombre, unidad: f.unidad, cantidad_presupuestada: f.cantidad_presupuestada,
-        precio_unitario: f.precio_unitario, rendimiento_referencia: f.rendimiento_referencia, activo: f.activo !== false }
-      if (f.id) return limpiar(actualizar('Rubros', porId('Rubros', f.id), o))
-      return insertar('Rubros', Object.assign({ id: uuid() }, o))
+      const o = { nombre: nombre, unidad: unidad, activo: f.activo !== false }
+      if (f.id) return limpiar(actualizar('Actividades', porId('Actividades', f.id), o))
+      if (leer('Actividades').some(function (a) { return normalizar(a.nombre) === normalizar(nombre) })) throw new Error('Ya existe esa actividad')
+      return insertar('Actividades', Object.assign({ id: uuid(), creado_en: ahora() }, o))
     })
   },
 
-  // --- usuarios (solo admin)
+  // --- obras y usuarios (administrador)
+  guardarObra: function (p, yo) {
+    exigir(yo, 'admin')
+    const f = p.fila || {}
+    if (String(f.nombre || '').trim().length < 2) throw new Error('Escribe el nombre de la obra')
+    return conBloqueo(function () {
+      const o = { nombre: String(f.nombre).trim(), ubicacion: f.ubicacion || '', activa: f.activa !== false }
+      if (f.id) return limpiar(actualizar('Obras', porId('Obras', f.id), o))
+      return insertar('Obras', Object.assign({ id: uuid(), creado_en: ahora() }, o))
+    })
+  },
+
   usuarios: function (p, yo) {
-    exigir(yo, ['admin'])
+    exigir(yo, 'admin')
     return leer('Usuarios').map(limpiar)
   },
 
   guardarUsuario: function (p, yo) {
-    exigir(yo, ['admin'])
+    exigir(yo, 'admin')
     return conBloqueo(function () {
-      const f = p.fila
+      const f = p.fila || {}
       const usuario = String(f.usuario || '').trim().toLowerCase()
       if (!/^[a-z0-9._-]{3,30}$/.test(usuario)) throw new Error('El usuario debe tener de 3 a 30 letras o números, sin espacios')
       const todos = leer('Usuarios')
       if (todos.some(function (x) { return x.usuario === usuario && x.id !== f.id })) throw new Error('Ese usuario ya existe')
-      if (f.id === yo.id && (f.rol !== 'admin' || f.activo === false)) throw new Error('No puedes quitarte el rol de administrador')
-      const o = { usuario: usuario, nombre: f.nombre || usuario, rol: f.rol, activo: f.activo !== false, obras: (f.obras || []).join(',') }
+      const permisos = (f.permisos || []).filter(function (x) { return PERMISOS.indexOf(x) >= 0 })
+      if (f.id === yo.id && (permisos.indexOf('admin') < 0 || f.activo === false)) throw new Error('No puedes quitarte el acceso de administrador')
+      const o = { usuario: usuario, nombre: String(f.nombre || usuario).trim(), permisos: permisos.join(','), activo: f.activo !== false, obras: (f.obras || []).join(',') }
       if (f.clave) {
         if (String(f.clave).length < 6) throw new Error('La contraseña debe tener al menos 6 caracteres')
         o.sal = uuid(); o.hash = hashClave(f.clave, o.sal)
@@ -317,95 +404,93 @@ const ACCIONES = {
   },
 
   // --- jornada diaria
-  jornadaDia: function (p, yo) {
-    exigir(yo, EDITORES)
+  /** Grupos de un día con sus personas. */
+  dia: function (p, yo) {
+    exigir(yo, 'jornada', 'informes')
     enObra(yo, p.obra_id)
-    const j = leer('Jornadas').filter(function (x) { return x.obra_id === p.obra_id && x.fecha === p.fecha })[0] || null
-    if (!j) return { jornada: null, cuadrillas: [] }
-    const miembros = leer('Miembros')
-    const cuadrillas = leer('Cuadrillas').filter(function (c) { return c.jornada_id === j.id }).map(function (c) {
-      const o = limpiar(c)
-      o.miembros = miembros.filter(function (m) { return m.cuadrilla_id === c.id }).map(limpiar)
-      return o
-    })
-    return { jornada: limpiar(j), cuadrillas: cuadrillas }
+    return { grupos: gruposDe(function (g) { return g.obra_id === p.obra_id && g.fecha === p.fecha }) }
   },
 
-  abrirJornada: function (p, yo) {
-    exigir(yo, EDITORES)
-    enObra(yo, p.obra_id)
+  /** En la mañana: crea o cambia un grupo (actividad, lugar y personas). */
+  guardarGrupo: function (p, yo) {
+    exigir(yo, 'jornada')
+    const ps = (p.trabajadores || []).filter(String)
+    if (!p.actividad_id) throw new Error('Elige la actividad')
+    if (!ps.length) throw new Error('Elige al menos un trabajador')
     return conBloqueo(function () {
-      const ya = leer('Jornadas').filter(function (x) { return x.obra_id === p.obra_id && x.fecha === p.fecha })[0]
-      if (ya) return limpiar(ya)
-      return insertar('Jornadas', { id: uuid(), obra_id: p.obra_id, fecha: p.fecha, estado: 'abierta', abierta_por: yo.id, abierta_en: ahora() })
-    })
-  },
-
-  editarJornada: function (p, yo) {
-    exigir(yo, EDITORES)
-    return conBloqueo(function () {
-      const j = porId('Jornadas', p.id)
-      enObra(yo, j.obra_id)
-      const c = {}
-      if ('clima' in p) c.clima = p.clima
-      if ('observaciones' in p) c.observaciones = p.observaciones
-      if (p.estado === 'cerrada') { c.estado = 'cerrada'; c.cerrada_por = yo.id; c.cerrada_en = ahora() }
-      if (p.estado === 'abierta') { exigir(yo, ['admin']); c.estado = 'abierta'; c.cerrada_por = ''; c.cerrada_en = '' }
-      if (j.estado === 'cerrada' && yo.rol !== 'admin') throw new Error('La jornada está cerrada')
-      if (c.estado === 'cerrada') {
-        const pend = leer('Cuadrillas').filter(function (x) { return x.jornada_id === j.id && x.avance === null })
-        if (pend.length) throw new Error('Faltan cuadrillas sin avance')
-      }
-      return limpiar(actualizar('Jornadas', j, c))
-    })
-  },
-
-  /** Crea o edita una cuadrilla y sincroniza sus integrantes. */
-  guardarCuadrilla: function (p, yo) {
-    exigir(yo, EDITORES)
-    return conBloqueo(function () {
-      const j = jornadaEditable(yo, p.jornada_id)
-      const c0 = p.id ? porId('Cuadrillas', p.id) : null
-      const datos = { jornada_id: j.id, obra_id: j.obra_id, fecha: j.fecha, rubro_id: p.rubro_id, frente: p.frente, actividad: p.actividad }
-      const c = c0 ? actualizar('Cuadrillas', c0, datos) : insertar('Cuadrillas', Object.assign({ id: uuid(), creado_en: ahora() }, datos))
-      const id = c0 ? c0.id : c.id
-      const actuales = leer('Miembros').filter(function (m) { return m.cuadrilla_id === id })
-      const quedan = p.trabajadores || []
-      borrar('Miembros', function (m) { return m.cuadrilla_id === id && quedan.indexOf(m.trabajador_id) < 0 })
-      quedan.forEach(function (t) {
-        if (!actuales.some(function (m) { return m.trabajador_id === t })) {
-          insertar('Miembros', { cuadrilla_id: id, trabajador_id: t, horas: 8, avance_manual: null, obra_id: j.obra_id, fecha: j.fecha })
-        }
-      })
+      const g0 = p.id ? porId('Grupos', p.id) : null
+      const obra = g0 ? g0.obra_id : p.obra_id
+      const fecha = g0 ? g0.fecha : p.fecha
+      enObra(yo, obra)
+      fechaEditable(yo, fecha)
+      porId('Actividades', p.actividad_id)
+      const datos = { obra_id: obra, fecha: fecha, actividad_id: p.actividad_id, lugar: String(p.lugar || '').trim() }
+      const g = g0 ? actualizar('Grupos', g0, datos) : insertar('Grupos', Object.assign({ id: uuid(), creado_por: yo.id, creado_en: ahora() }, datos))
+      const id = g0 ? g0.id : g.id
+      const actuales = leer('GrupoPersonas').filter(function (m) { return m.grupo_id === id })
+      borrar('GrupoPersonas', function (m) { return m.grupo_id === id && ps.indexOf(m.trabajador_id) < 0 })
+      insertarVarios('GrupoPersonas', ps.filter(function (t) { return !actuales.some(function (m) { return m.trabajador_id === t }) })
+        .map(function (t) { return { grupo_id: id, trabajador_id: t, horas: HORAS_JORNADA, obra_id: obra, fecha: fecha } }))
       return { id: id }
     })
   },
 
-  borrarCuadrilla: function (p, yo) {
-    exigir(yo, EDITORES)
+  borrarGrupo: function (p, yo) {
+    exigir(yo, 'jornada')
     return conBloqueo(function () {
-      const c = porId('Cuadrillas', p.id)
-      jornadaEditable(yo, c.jornada_id)
-      borrar('Miembros', function (m) { return m.cuadrilla_id === c.id })
-      borrar('Cuadrillas', function (x) { return x.id === c.id })
+      const g = porId('Grupos', p.id)
+      enObra(yo, g.obra_id)
+      fechaEditable(yo, g.fecha)
+      borrar('GrupoPersonas', function (m) { return m.grupo_id === g.id })
+      borrar('Grupos', function (x) { return x.id === g.id })
       return true
     })
   },
 
-  /** Cierre de la tarde: avance de la cuadrilla, horas y reparto manual de cada integrante. */
-  cierreCuadrilla: function (p, yo) {
-    exigir(yo, EDITORES)
-    if (p.avance === null || p.avance === undefined || isNaN(Number(p.avance))) throw new Error('Falta el avance')
+  /** En la tarde: cantidad hecha por el grupo y horas de cada persona. */
+  avanceGrupo: function (p, yo) {
+    exigir(yo, 'jornada')
+    if (p.cantidad === null || p.cantidad === undefined || p.cantidad === '' || isNaN(Number(p.cantidad)) || Number(p.cantidad) < 0) throw new Error('Escribe la cantidad hecha (puede ser 0)')
     return conBloqueo(function () {
-      const c = porId('Cuadrillas', p.id)
-      jornadaEditable(yo, c.jornada_id)
-      actualizar('Cuadrillas', c, { avance: Number(p.avance), nota_cierre: p.nota_cierre, foto_id: p.foto_id || c.foto_id })
-      const ms = leer('Miembros').filter(function (m) { return m.cuadrilla_id === c.id })
-      ;(p.miembros || []).forEach(function (n) {
+      const g = porId('Grupos', p.id)
+      enObra(yo, g.obra_id)
+      fechaEditable(yo, g.fecha)
+      actualizar('Grupos', g, { cantidad: Number(p.cantidad), nota: String(p.nota || '').trim(), foto_id: p.foto_id || g.foto_id, avance_por: yo.id, avance_en: ahora() })
+      const ms = leer('GrupoPersonas').filter(function (m) { return m.grupo_id === g.id })
+      ;(p.personas || []).forEach(function (n) {
         const m = ms.filter(function (x) { return x.trabajador_id === n.trabajador_id })[0]
-        if (m) actualizar('Miembros', m, { horas: Number(n.horas) || 0, avance_manual: n.avance_manual })
+        const horas = Number(n.horas)
+        if (isNaN(horas) || horas < 0 || horas > 16) throw new Error('Las horas deben estar entre 0 y 16')
+        if (m && m.horas !== horas) actualizar('GrupoPersonas', m, { horas: horas })
       })
       return true
+    })
+  },
+
+  /** Copia los grupos del último día registrado (actividad, lugar y personas, sin cantidades). */
+  repetirDia: function (p, yo) {
+    exigir(yo, 'jornada')
+    enObra(yo, p.obra_id)
+    return conBloqueo(function () {
+      fechaEditable(yo, p.fecha)
+      const grupos = leer('Grupos').filter(function (g) { return g.obra_id === p.obra_id })
+      if (grupos.some(function (g) { return g.fecha === p.fecha })) throw new Error('Este día ya tiene grupos')
+      const anterior = grupos.filter(function (g) { return g.fecha < p.fecha }).reduce(function (m, g) { return g.fecha > m ? g.fecha : m }, '')
+      if (!anterior) throw new Error('No hay un día anterior para copiar')
+      const activos = {}
+      leer('Trabajadores').forEach(function (t) { if (t.activo) activos[t.id] = true })
+      const personas = leer('GrupoPersonas')
+      const nuevos = [], nuevasP = []
+      grupos.filter(function (g) { return g.fecha === anterior }).forEach(function (g) {
+        const id = uuid()
+        const ps = personas.filter(function (m) { return m.grupo_id === g.id && activos[m.trabajador_id] })
+        if (!ps.length) return
+        nuevos.push({ id: id, obra_id: g.obra_id, fecha: p.fecha, actividad_id: g.actividad_id, lugar: g.lugar, creado_por: yo.id, creado_en: ahora() })
+        ps.forEach(function (m) { nuevasP.push({ grupo_id: id, trabajador_id: m.trabajador_id, horas: HORAS_JORNADA, obra_id: g.obra_id, fecha: p.fecha }) })
+      })
+      insertarVarios('Grupos', nuevos)
+      insertarVarios('GrupoPersonas', nuevasP)
+      return { desde: anterior, grupos: nuevos.length }
     })
   },
 
@@ -419,192 +504,245 @@ const ACCIONES = {
     return { id: f.getId() }
   },
 
-  /** Datos para informes: cuadrillas e integrantes de la obra hasta una fecha. */
-  reporte: function (p, yo) {
-    exigir(yo, EDITORES)
+  /** Datos para informes: grupos del periodo y lo acumulado por actividad desde el inicio. */
+  informe: function (p, yo) {
+    exigir(yo, 'informes')
     enObra(yo, p.obra_id)
-    const hasta = p.hasta || '9999-12-31'
-    const desde = p.desde || '0000-01-01'
-    return {
-      jornadas: leer('Jornadas').filter(function (j) { return j.obra_id === p.obra_id && j.fecha >= desde && j.fecha <= hasta }).map(limpiar),
-      cuadrillas: leer('Cuadrillas').filter(function (c) { return c.obra_id === p.obra_id && c.fecha <= hasta }).map(limpiar),
-      miembros: leer('Miembros').filter(function (m) { return m.obra_id === p.obra_id && m.fecha >= desde && m.fecha <= hasta }).map(limpiar),
-    }
-  },
-  // --- bodega: catálogo de materiales
-  /** Catálogo completo. El bodeguero no ve precios ni proveedores. */
-  materiales: function (p, yo) {
-    const todos = leer('Materiales')
-    return todos.filter(function (m) { return yo.rol === 'admin' || m.estado !== 'inactivo' }).map(function (m) {
-      const o = limpiar(m)
-      if (yo.rol === 'bodeguero') { delete o.ultimo_precio; delete o.ultimo_proveedor }
-      return o
+    const desde = esFecha(p.desde) ? p.desde : '0000-01-01'
+    const hasta = esFecha(p.hasta) ? p.hasta : '9999-12-31'
+    const acumulado = {}
+    leer('Grupos').forEach(function (g) {
+      if (g.obra_id === p.obra_id && g.fecha <= hasta && g.cantidad !== null) acumulado[g.actividad_id] = (acumulado[g.actividad_id] || 0) + g.cantidad
     })
+    return { grupos: gruposDe(function (g) { return g.obra_id === p.obra_id && g.fecha >= desde && g.fecha <= hasta }), acumulado: acumulado }
   },
 
-  /** Producto nuevo (cualquier rol: queda "nuevo" hasta que el administrador lo revise) o edición (solo admin). */
-  guardarMaterial: function (p, yo) {
-    const f = p.fila || {}
-    const nombre = String(f.nombre || '').trim()
+  // --- bodega: catálogo único de materiales
+  materiales: function (p, yo) {
+    exigir(yo, 'pedir', 'recibir', 'compras')
+    return leer('Materiales').filter(function (m) { return m.activo || puede(yo, 'admin') }).map(limpiar)
+  },
+
+  /** Producto nuevo creado desde la obra (con foto de referencia opcional). */
+  crearMaterial: function (p, yo) {
+    exigir(yo, 'pedir', 'compras')
+    const nombre = limpiarNombre(p.nombre)
     if (nombre.length < 3) throw new Error('Escribe el nombre del producto')
     return conBloqueo(function () {
       const todos = leer('Materiales')
-      const repetido = todos.filter(function (m) { return m.id !== f.id && m.estado !== 'inactivo' && normalizar(m.nombre) === normalizar(nombre) })[0]
-      if (repetido) throw new Error('Ya existe en el catálogo: ' + repetido.codigo + ' ' + repetido.nombre)
-      if (f.id) {
-        exigir(yo, ['admin'])
-        const m = porId('Materiales', f.id)
-        const c = { nombre: nombre, categoria: f.categoria, unidad: f.unidad, foto_id: f.foto_id || m.foto_id }
-        if (f.estado) c.estado = f.estado
-        if ('sinonimos' in f) c.sinonimos = f.sinonimos
-        return limpiar(actualizar('Materiales', m, c))
-      }
+      const igual = todos.filter(function (m) { return m.activo && normalizar(m.nombre) === normalizar(nombre) })[0]
+      if (igual) return limpiar(igual)
       return limpiar(insertar('Materiales', {
-        id: uuid(), codigo: siguienteCodigo(todos), nombre: nombre, categoria: f.categoria || 'Sin categoría', unidad: f.unidad || 'u',
-        sinonimos: '', foto_id: f.foto_id || '', estado: yo.rol === 'admin' ? 'aprobado' : 'nuevo', creado_por: yo.id, creado_en: ahora(),
+        id: uuid(), codigo: siguienteCodigo(todos), nombre: nombre, categoria: p.categoria || 'Varios', unidad: String(p.unidad || 'u').trim(),
+        sinonimos: '', foto_id: p.foto_id || '', activo: true, creado_por: yo.id, creado_en: ahora(),
       }))
     })
   },
 
-  /** Une el producto "de" dentro de "a": pasa sus nombres como sinónimos y sus pedidos, y lo desactiva. */
+  editarMaterial: function (p, yo) {
+    exigir(yo, 'admin')
+    const f = p.fila || {}
+    return conBloqueo(function () {
+      const m = porId('Materiales', f.id)
+      const c = {}
+      if ('nombre' in f) { c.nombre = limpiarNombre(f.nombre); if (c.nombre.length < 3) throw new Error('Escribe el nombre del producto') }
+      ;['categoria', 'unidad', 'sinonimos', 'foto_id'].forEach(function (k) { if (k in f) c[k] = String(f[k] || '').trim() })
+      if ('activo' in f) c.activo = f.activo !== false
+      return limpiar(actualizar('Materiales', m, c))
+    })
+  },
+
+  /** "de" es el mismo producto que "a": sus nombres pasan como sinónimos, sus pedidos se mueven y "de" se desactiva. */
   unirMaterial: function (p, yo) {
-    exigir(yo, ['admin'])
-    if (p.de === p.a) throw new Error('Elige dos productos distintos')
+    exigir(yo, 'admin')
+    if (!p.de || !p.a || p.de === p.a) throw new Error('Elige dos productos distintos')
     return conBloqueo(function () {
       const de = porId('Materiales', p.de), a = porId('Materiales', p.a)
       actualizar('Materiales', a, { sinonimos: unirSinonimos(a.sinonimos, [de.nombre].concat(String(de.sinonimos || '').split(' | '))), foto_id: a.foto_id || de.foto_id })
-      actualizar('Materiales', de, { estado: 'inactivo', sinonimos: unirSinonimos(de.sinonimos, ['unido a ' + a.codigo]) })
-      moverItems(de.id, a.id)
+      actualizar('Materiales', de, { activo: false, sinonimos: unirSinonimos(de.sinonimos, ['unido a ' + a.codigo]) })
+      leer('PedidoItems').filter(function (i) { return i.material_id === de.id }).forEach(function (i) { actualizar('PedidoItems', i, { material_id: a.id }) })
+      leer('Recepciones').filter(function (i) { return i.material_id === de.id }).forEach(function (i) { actualizar('Recepciones', i, { material_id: a.id }) })
       return true
     })
   },
 
-  /** Carga o actualiza el catálogo desde el Excel/CSV del borrador (se busca cada fila por código). */
-  importarMateriales: function (p, yo) {
-    exigir(yo, ['admin'])
+  /**
+   * Carga el catálogo depurado completo (reemplaza la pestaña). Cada fila se busca por código y conserva su id.
+   * No deja borrar productos que ya estén en algún pedido.
+   */
+  cargarCatalogo: function (p, yo) {
+    exigir(yo, 'admin')
     const filas = p.filas || []
-    if (!filas.length) throw new Error('El archivo no tiene filas')
+    if (filas.length < 10) throw new Error('El catálogo viene vacío')
     return conBloqueo(function () {
-      const h = hoja('Materiales')
-      const cab = TABLAS.Materiales
       const actuales = leer('Materiales')
       const porCodigo = {}
       actuales.forEach(function (m) { porCodigo[m.codigo] = m })
-      const res = { nuevos: 0, actualizados: 0, revision: 0, excluidos: 0, unidos: 0 }
-      const uniones = []
-      filas.forEach(function (f) {
+      const vistos = {}
+      const nuevos = filas.map(function (f) {
         const codigo = String(f.codigo || '').trim()
-        const nombre = String(f.nombre || '').trim()
-        if (!codigo || !nombre) return
-        const incluir = normalizar(f.incluir || 'si') !== 'no'
-        let m = porCodigo[codigo]
-        if (!incluir) { res.excluidos++; if (m) m.estado = 'inactivo'; return }
-        const datos = {
-          codigo: codigo, nombre: nombre, categoria: f.categoria || 'Sin categoría', unidad: f.unidad || 'u',
-          sinonimos: unirSinonimos(m && m.sinonimos, String(f.nombres || '').split(' | ').filter(function (s) { return normalizar(s) !== normalizar(nombre) })),
-          estado: String(f.revisar || '').trim() ? 'revision' : 'aprobado',
-          ultimo_precio: isNaN(parseFloat(String(f.precio).replace(',', '.'))) ? (m ? m.ultimo_precio : null) : parseFloat(String(f.precio).replace(',', '.')),
-          ultimo_proveedor: f.proveedor || (m ? m.ultimo_proveedor : ''), fecha_ultima_compra: f.fecha || (m ? m.fecha_ultima_compra : ''),
+        const nombre = limpiarNombre(f.nombre)
+        if (!codigo || !nombre) throw new Error('Hay una fila sin código o sin nombre')
+        if (vistos[codigo]) throw new Error('Código repetido: ' + codigo)
+        vistos[codigo] = true
+        const m = porCodigo[codigo]
+        return {
+          id: m ? m.id : uuid(), codigo: codigo, nombre: nombre, categoria: f.categoria || 'Varios', unidad: f.unidad || 'u',
+          sinonimos: f.sinonimos || '', foto_id: f.foto_id || (m ? m.foto_id : ''), activo: f.activo !== false,
+          creado_por: m ? m.creado_por : yo.id, creado_en: m ? m.creado_en : ahora(),
         }
-        if (datos.estado === 'revision') res.revision++
-        if (m) { Object.keys(datos).forEach(function (k) { m[k] = datos[k] }); res.actualizados++ }
-        else { m = Object.assign({ id: uuid(), foto_id: '', creado_por: yo.id, creado_en: ahora(), _nuevo: true }, datos); porCodigo[codigo] = m; actuales.push(m); res.nuevos++ }
-        const unir = String(f.unir || '').trim()
-        if (unir && unir !== codigo) uniones.push([codigo, unir])
       })
-      uniones.forEach(function (u) {
-        const de = porCodigo[u[0]], a = porCodigo[u[1]]
-        if (!de || !a || a.estado === 'inactivo') return
-        a.sinonimos = unirSinonimos(a.sinonimos, [de.nombre].concat(String(de.sinonimos || '').split(' | ')))
-        de.estado = 'inactivo'
-        de.sinonimos = unirSinonimos(de.sinonimos, ['unido a ' + a.codigo])
-        moverItems(de.id, a.id)
-        res.unidos++
-      })
-      // reescribe la pestaña completa de una vez (mucho más rápido que fila por fila)
-      const n = h.getLastRow()
-      if (n > 1) h.getRange(2, 1, n - 1, cab.length).clearContent()
-      const valores = actuales.map(function (m) { return cab.map(function (c) { return aCelda(m[c]) }) })
-      if (valores.length) h.getRange(2, 1, valores.length, cab.length).setValues(valores)
-      return res
+      const ids = {}
+      nuevos.forEach(function (m) { ids[m.id] = true })
+      const usados = leer('PedidoItems').filter(function (i) { return !ids[i.material_id] })
+      if (usados.length) throw new Error('Hay ' + usados.length + ' productos que están en pedidos y faltan en el catálogo nuevo')
+      reescribir('Materiales', nuevos)
+      return { productos: nuevos.length, antes: actuales.length }
     })
   },
 
-  // --- bodega: requerimientos de material
-  requerimientos: function (p, yo) {
+  // --- bodega: pedidos de material
+  /** Pedidos de la obra, con sus materiales y recepciones. Filtro opcional por fecha del pedido. */
+  pedidos: function (p, yo) {
+    exigir(yo, 'pedir', 'recibir', 'compras', 'informes')
     enObra(yo, p.obra_id)
-    const reqs = leer('Requerimientos').filter(function (r) { return r.obra_id === p.obra_id })
+    const desde = esFecha(p.desde) ? p.desde : '0000-01-01'
+    const hasta = esFecha(p.hasta) ? p.hasta : '9999-12-31'
+    const peds = leer('Pedidos').filter(function (r) { return r.obra_id === p.obra_id && r.fecha >= desde && r.fecha <= hasta })
     const ids = {}
-    reqs.forEach(function (r) { ids[r.id] = true })
-    const items = leer('RequerimientoItems').filter(function (i) { return ids[i.requerimiento_id] })
-    const usuarios = {}
-    leer('Usuarios').forEach(function (u) { usuarios[u.id] = u.nombre })
-    return reqs.sort(function (a, b) { return b.numero - a.numero }).map(function (r) {
+    peds.forEach(function (r) { ids[r.id] = true })
+    const items = leer('PedidoItems').filter(function (i) { return ids[i.pedido_id] })
+    const recs = leer('Recepciones').filter(function (i) { return ids[i.pedido_id] })
+    const nombres = {}
+    leer('Usuarios').forEach(function (u) { nombres[u.id] = u.nombre })
+    return peds.sort(function (a, b) { return b.numero - a.numero }).map(function (r) {
       const o = limpiar(r)
-      o.creado_por_nombre = usuarios[r.creado_por] || ''
-      o.items = items.filter(function (i) { return i.requerimiento_id === r.id }).map(limpiar)
+      o.creado_por_nombre = nombres[r.creado_por] || ''
+      o.items = items.filter(function (i) { return i.pedido_id === r.id }).map(limpiar)
+      o.recepciones = recs.filter(function (i) { return i.pedido_id === r.id }).map(function (x) { const c = limpiar(x); c.por = nombres[x.creado_por] || ''; return c })
       return o
     })
   },
 
-  guardarRequerimiento: function (p, yo) {
+  guardarPedido: function (p, yo) {
+    exigir(yo, 'pedir', 'compras')
     enObra(yo, p.obra_id)
+    if (!esFecha(p.fecha_llegada)) throw new Error('Elige la fecha en que debe llegar el material')
     const items = (p.items || []).filter(function (i) { return i.material_id && Number(i.cantidad) > 0 })
     if (!items.length) throw new Error('Agrega al menos un material con su cantidad')
     return conBloqueo(function () {
       const mats = {}
       leer('Materiales').forEach(function (m) { mats[m.id] = m })
-      items.forEach(function (i) { if (!mats[i.material_id] || mats[i.material_id].estado === 'inactivo') throw new Error('Hay un material que ya no está en el catálogo') })
+      items.forEach(function (i) { if (!mats[i.material_id] || !mats[i.material_id].activo) throw new Error('Hay un material que ya no está en el catálogo') })
+      const datos = { fecha_llegada: p.fecha_llegada, urgente: p.urgente === true, nota: String(p.nota || '').trim() }
       let r
       if (p.id) {
-        r = porId('Requerimientos', p.id)
+        r = porId('Pedidos', p.id)
         enObra(yo, r.obra_id)
-        if (r.estado !== 'pendiente' && yo.rol !== 'admin') throw new Error('Este pedido ya está en cotización y no se puede cambiar')
-        r = actualizar('Requerimientos', r, { fecha_necesaria: p.fecha_necesaria, nota: p.nota })
-        borrar('RequerimientoItems', function (i) { return i.requerimiento_id === p.id })
-        r.id = p.id
+        puedeCambiarPedido(yo, r)
+        r = actualizar('Pedidos', r, datos)
+        borrar('PedidoItems', function (i) { return i.pedido_id === r.id })
       } else {
-        const numero = leer('Requerimientos').reduce(function (mx, x) { return Math.max(mx, Number(x.numero) || 0) }, 0) + 1
-        r = insertar('Requerimientos', { id: uuid(), numero: numero, obra_id: p.obra_id, fecha: hoyEc(), fecha_necesaria: p.fecha_necesaria, estado: 'pendiente', nota: p.nota, creado_por: yo.id, creado_en: ahora() })
+        const numero = leer('Pedidos').reduce(function (mx, x) { return Math.max(mx, Number(x.numero) || 0) }, 0) + 1
+        r = insertar('Pedidos', Object.assign({ id: uuid(), numero: numero, obra_id: p.obra_id, fecha: hoyEc(), estado: 'pendiente', creado_por: yo.id, creado_en: ahora() }, datos))
       }
-      const h = hoja('RequerimientoItems')
-      const cab = TABLAS.RequerimientoItems
-      const filas = items.map(function (i) { return cab.map(function (c) { return aCelda({ id: uuid(), requerimiento_id: r.id, material_id: i.material_id, cantidad: Number(i.cantidad), nota: i.nota }[c]) }) })
-      h.getRange(h.getLastRow() + 1, 1, filas.length, cab.length).setValues(filas)
+      insertarVarios('PedidoItems', items.map(function (i) {
+        return { id: uuid(), pedido_id: r.id, material_id: i.material_id, cantidad: Number(i.cantidad), recibido: 0, nota: String(i.nota || '').trim() }
+      }))
       return { id: r.id, numero: r.numero }
     })
   },
 
-  /** pendiente → cotizando → comprado, o anulado. El bodeguero solo puede anular sus pedidos pendientes. */
-  estadoRequerimiento: function (p, yo) {
-    const validos = ['pendiente', 'cotizando', 'comprado', 'anulado']
-    if (validos.indexOf(p.estado) < 0) throw new Error('Estado no válido')
+  anularPedido: function (p, yo) {
+    exigir(yo, 'pedir', 'compras')
     return conBloqueo(function () {
-      const r = porId('Requerimientos', p.id)
+      const r = porId('Pedidos', p.id)
       enObra(yo, r.obra_id)
-      if (yo.rol === 'bodeguero' && !(p.estado === 'anulado' && r.estado === 'pendiente' && r.creado_por === yo.id)) throw new Error('No tienes permiso para esto')
-      const c = { estado: p.estado }
-      if (p.estado === 'cotizando' && !r.enviado_en) c.enviado_en = ahora()
-      return limpiar(actualizar('Requerimientos', r, c))
+      puedeCambiarPedido(yo, r)
+      return limpiar(actualizar('Pedidos', r, { estado: 'anulado' }))
     })
   },
 
+  /** Registra lo que llegó a obra de cada material del pedido. */
+  recibir: function (p, yo) {
+    exigir(yo, 'recibir')
+    if (!esFecha(p.fecha) || p.fecha > hoyEc()) throw new Error('Fecha de llegada no válida')
+    const cant = (p.items || []).filter(function (i) { return Number(i.cantidad) > 0 })
+    if (!cant.length) throw new Error('Escribe la cantidad recibida de al menos un material')
+    return conBloqueo(function () {
+      const r = porId('Pedidos', p.pedido_id)
+      enObra(yo, r.obra_id)
+      if (r.estado === 'anulado') throw new Error('El pedido está anulado')
+      const items = leer('PedidoItems').filter(function (i) { return i.pedido_id === r.id })
+      const recs = []
+      cant.forEach(function (n) {
+        const it = items.filter(function (i) { return i.id === n.item_id })[0]
+        if (!it) throw new Error('Material no encontrado en el pedido')
+        recs.push({ id: uuid(), pedido_id: r.id, item_id: it.id, material_id: it.material_id, cantidad: Number(n.cantidad), fecha: p.fecha, creado_por: yo.id, creado_en: ahora() })
+      })
+      insertarVarios('Recepciones', recs)
+      recalcularPedido(r)
+      return true
+    })
+  },
+
+  /** Borra una recepción mal registrada (quien la registró, o compras). */
+  borrarRecepcion: function (p, yo) {
+    exigir(yo, 'recibir', 'compras')
+    return conBloqueo(function () {
+      const x = porId('Recepciones', p.id)
+      const r = porId('Pedidos', x.pedido_id)
+      enObra(yo, r.obra_id)
+      if (x.creado_por !== yo.id && !puede(yo, 'compras')) throw new Error('Solo quien la registró puede borrarla')
+      borrar('Recepciones', function (y) { return y.id === x.id })
+      recalcularPedido(r)
+      return true
+    })
+  },
 }
 
-function jornadaEditable(yo, jornadaId) {
-  const j = porId('Jornadas', jornadaId)
-  enObra(yo, j.obra_id)
-  if (j.estado === 'cerrada' && yo.rol !== 'admin') throw new Error('La jornada está cerrada')
-  return j
+// ------------------------------------------------------------------ ayudas
+
+function gruposDe(cond) {
+  const personas = leer('GrupoPersonas')
+  return leer('Grupos').filter(cond).map(function (g) {
+    const o = limpiar(g)
+    o.personas = personas.filter(function (m) { return m.grupo_id === g.id }).map(limpiar)
+    return o
+  })
 }
 
-// ------------------------------------------------------------------ ayudas de bodega
+/** Un pedido se cambia o anula mientras no haya llegado nada; el bodeguero solo los suyos. */
+function puedeCambiarPedido(yo, r) {
+  if (r.estado === 'anulado') throw new Error('El pedido está anulado')
+  if (leer('Recepciones').some(function (x) { return x.pedido_id === r.id })) throw new Error('Ya llegó material de este pedido: no se puede cambiar')
+  if (r.creado_por !== yo.id && !puede(yo, 'compras')) throw new Error('Solo quien hizo el pedido puede cambiarlo')
+}
 
-function hoyEc() { return Utilities.formatDate(new Date(), 'America/Guayaquil', 'yyyy-MM-dd') }
+/** Suma lo recibido de cada material y pone el estado: pendiente, parcial o recibido. */
+function recalcularPedido(r) {
+  const recs = leer('Recepciones').filter(function (x) { return x.pedido_id === r.id })
+  const items = leer('PedidoItems').filter(function (i) { return i.pedido_id === r.id })
+  let completo = items.length > 0, alguno = false
+  items.forEach(function (i) {
+    const rec = recs.filter(function (x) { return x.item_id === i.id }).reduce(function (s, x) { return s + x.cantidad }, 0)
+    if (rec !== i.recibido) actualizar('PedidoItems', i, { recibido: rec })
+    if (rec > 0) alguno = true
+    if (rec < i.cantidad) completo = false
+  })
+  const estado = completo ? 'recibido' : alguno ? 'parcial' : 'pendiente'
+  if (r.estado !== 'anulado' && r.estado !== estado) actualizar('Pedidos', porId('Pedidos', r.id), { estado: estado })
+}
 
 /** minúsculas, sin tildes ni signos, espacios simples: para comparar nombres. */
 function normalizar(s) {
-  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
+}
+
+/** Espacios simples y primera letra en mayúscula. */
+function limpiarNombre(s) {
+  const t = String(s || '').replace(/\s+/g, ' ').trim()
+  return t.charAt(0).toUpperCase() + t.slice(1)
 }
 
 function unirSinonimos(actual, nuevos) {
@@ -618,10 +756,6 @@ function unirSinonimos(actual, nuevos) {
 
 function siguienteCodigo(todos) {
   const mx = todos.reduce(function (m, x) { const n = Number(String(x.codigo || '').replace(/\D/g, '')); return n > m ? n : m }, 0)
-  // los productos creados en la app empiezan en MAT-2001 para no chocar con los códigos del borrador (incluidos los excluidos)
+  // los productos creados en obra empiezan en MAT-2001 para distinguirlos del catálogo depurado
   return 'MAT-' + String(Math.max(mx, 2000) + 1).padStart(4, '0')
-}
-
-function moverItems(deId, aId) {
-  leer('RequerimientoItems').filter(function (i) { return i.material_id === deId }).forEach(function (i) { actualizar('RequerimientoItems', i, { material_id: aId }) })
 }

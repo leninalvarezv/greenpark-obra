@@ -62,7 +62,6 @@ export function buscar(idx: Indexado[], q: string, max = 30): Material[] {
     }
     if (!ok) continue
     if (it.texto.includes(qn)) s += 2
-    if (it.m.estado === 'aprobado') s += 0.5
     res.push({ m: it.m, s: s - it.nombre.length * 0.05 })
   }
   return res.sort((a, b) => b.s - a.s).slice(0, max).map((r) => r.m)
