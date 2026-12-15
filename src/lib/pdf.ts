@@ -29,3 +29,17 @@ export async function pdfTabla(opts: { titulo: string; lineas: string[]; cabecer
   }
   doc.save(opts.archivo)
 }
+
+/** Requerimiento de materiales para enviar a cotizar (sin precios). */
+export async function pdfRequerimiento(r: { numero: number; fecha: string; fecha_necesaria: string | null; nota: string | null; creado_por_nombre: string },
+  obra: string, items: { codigo: string; nombre: string; unidad: string; cantidad: number; nota: string; foto: string | null }[]) {
+  const n = String(r.numero).padStart(4, '0')
+  await pdfTabla({
+    titulo: `Requerimiento de materiales N° ${n}`,
+    lineas: [`Obra: ${obra}`, `Fecha: ${r.fecha}`, ...(r.fecha_necesaria ? [`Se necesita para: ${r.fecha_necesaria}`] : []), `Solicita: ${r.creado_por_nombre || '—'}`],
+    cabecera: ['#', 'Código', 'Material', 'Unidad', 'Cantidad', 'Observación'],
+    filas: items.map((i, k) => [k + 1, i.codigo, i.nombre, i.unidad, i.cantidad, [i.nota, i.foto ? `Foto: ${i.foto}` : ''].filter(Boolean).join(' · ')]),
+    archivo: `Requerimiento-${n}-${obra.replace(/[^\w-]+/g, '_')}.pdf`,
+    pie: [r.nota ? `Nota: ${r.nota}` : '', 'Favor cotizar precio unitario sin IVA, disponibilidad y tiempo de entrega de cada ítem. GREENPARK S.A.S.'].filter(Boolean).join('\n'),
+  })
+}

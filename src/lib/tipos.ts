@@ -18,3 +18,15 @@ export interface Cuadrilla {
   miembros: Miembro[]
 }
 export interface Reporte { jornadas: Jornada[]; cuadrillas: Omit<Cuadrilla, 'miembros'>[]; miembros: Miembro[] }
+
+export type EstadoMaterial = 'aprobado' | 'revision' | 'nuevo' | 'inactivo'
+export interface Material {
+  id: string; codigo: string; nombre: string; categoria: string | null; unidad: string | null; sinonimos: string | null
+  foto_id: string | null; estado: EstadoMaterial; ultimo_precio?: number | null; ultimo_proveedor?: string | null; fecha_ultima_compra?: string | null
+}
+export type EstadoReq = 'pendiente' | 'cotizando' | 'comprado' | 'anulado'
+export interface ReqItem { id?: string; material_id: string; cantidad: number; nota: string | null }
+export interface Requerimiento {
+  id: string; numero: number; obra_id: string; fecha: string; fecha_necesaria: string | null; estado: EstadoReq
+  nota: string | null; creado_por: string; creado_por_nombre: string; creado_en: string; enviado_en: string | null; items: ReqItem[]
+}

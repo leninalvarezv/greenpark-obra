@@ -431,6 +431,164 @@ const ACCIONES = {
       miembros: leer('Miembros').filter(function (m) { return m.obra_id === p.obra_id && m.fecha >= desde && m.fecha <= hasta }).map(limpiar),
     }
   },
+  // --- bodega: catálogo de materiales
+  /** Catálogo completo. El bodeguero no ve precios ni proveedores. */
+  materiales: function (p, yo) {
+    const todos = leer('Materiales')
+    return todos.filter(function (m) { return yo.rol === 'admin' || m.estado !== 'inactivo' }).map(function (m) {
+      const o = limpiar(m)
+      if (yo.rol === 'bodeguero') { delete o.ultimo_precio; delete o.ultimo_proveedor }
+      return o
+    })
+  },
+
+  /** Producto nuevo (cualquier rol: queda "nuevo" hasta que el administrador lo revise) o edición (solo admin). */
+  guardarMaterial: function (p, yo) {
+    const f = p.fila || {}
+    const nombre = String(f.nombre || '').trim()
+    if (nombre.length < 3) throw new Error('Escribe el nombre del producto')
+    return conBloqueo(function () {
+      const todos = leer('Materiales')
+      const repetido = todos.filter(function (m) { return m.id !== f.id && m.estado !== 'inactivo' && normalizar(m.nombre) === normalizar(nombre) })[0]
+      if (repetido) throw new Error('Ya existe en el catálogo: ' + repetido.codigo + ' ' + repetido.nombre)
+      if (f.id) {
+        exigir(yo, ['admin'])
+        const m = porId('Materiales', f.id)
+        const c = { nombre: nombre, categoria: f.categoria, unidad: f.unidad, foto_id: f.foto_id || m.foto_id }
+        if (f.estado) c.estado = f.estado
+        if ('sinonimos' in f) c.sinonimos = f.sinonimos
+        return limpiar(actualizar('Materiales', m, c))
+      }
+      return limpiar(insertar('Materiales', {
+        id: uuid(), codigo: siguienteCodigo(todos), nombre: nombre, categoria: f.categoria || 'Sin categoría', unidad: f.unidad || 'u',
+        sinonimos: '', foto_id: f.foto_id || '', estado: yo.rol === 'admin' ? 'aprobado' : 'nuevo', creado_por: yo.id, creado_en: ahora(),
+      }))
+    })
+  },
+
+  /** Une el producto "de" dentro de "a": pasa sus nombres como sinónimos y sus pedidos, y lo desactiva. */
+  unirMaterial: function (p, yo) {
+    exigir(yo, ['admin'])
+    if (p.de === p.a) throw new Error('Elige dos productos distintos')
+    return conBloqueo(function () {
+      const de = porId('Materiales', p.de), a = porId('Materiales', p.a)
+      actualizar('Materiales', a, { sinonimos: unirSinonimos(a.sinonimos, [de.nombre].concat(String(de.sinonimos || '').split(' | '))), foto_id: a.foto_id || de.foto_id })
+      actualizar('Materiales', de, { estado: 'inactivo', sinonimos: unirSinonimos(de.sinonimos, ['unido a ' + a.codigo]) })
+      moverItems(de.id, a.id)
+      return true
+    })
+  },
+
+  /** Carga o actualiza el catálogo desde el Excel/CSV del borrador (se busca cada fila por código). */
+  importarMateriales: function (p, yo) {
+    exigir(yo, ['admin'])
+    const filas = p.filas || []
+    if (!filas.length) throw new Error('El archivo no tiene filas')
+    return conBloqueo(function () {
+      const h = hoja('Materiales')
+      const cab = TABLAS.Materiales
+      const actuales = leer('Materiales')
+      const porCodigo = {}
+      actuales.forEach(function (m) { porCodigo[m.codigo] = m })
+      const res = { nuevos: 0, actualizados: 0, revision: 0, excluidos: 0, unidos: 0 }
+      const uniones = []
+      filas.forEach(function (f) {
+        const codigo = String(f.codigo || '').trim()
+        const nombre = String(f.nombre || '').trim()
+        if (!codigo || !nombre) return
+        const incluir = normalizar(f.incluir || 'si') !== 'no'
+        let m = porCodigo[codigo]
+        if (!incluir) { res.excluidos++; if (m) m.estado = 'inactivo'; return }
+        const datos = {
+          codigo: codigo, nombre: nombre, categoria: f.categoria || 'Sin categoría', unidad: f.unidad || 'u',
+          sinonimos: unirSinonimos(m && m.sinonimos, String(f.nombres || '').split(' | ').filter(function (s) { return normalizar(s) !== normalizar(nombre) })),
+          estado: String(f.revisar || '').trim() ? 'revision' : 'aprobado',
+          ultimo_precio: isNaN(parseFloat(String(f.precio).replace(',', '.'))) ? (m ? m.ultimo_precio : null) : parseFloat(String(f.precio).replace(',', '.')),
+          ultimo_proveedor: f.proveedor || (m ? m.ultimo_proveedor : ''), fecha_ultima_compra: f.fecha || (m ? m.fecha_ultima_compra : ''),
+        }
+        if (datos.estado === 'revision') res.revision++
+        if (m) { Object.keys(datos).forEach(function (k) { m[k] = datos[k] }); res.actualizados++ }
+        else { m = Object.assign({ id: uuid(), foto_id: '', creado_por: yo.id, creado_en: ahora(), _nuevo: true }, datos); porCodigo[codigo] = m; actuales.push(m); res.nuevos++ }
+        const unir = String(f.unir || '').trim()
+        if (unir && unir !== codigo) uniones.push([codigo, unir])
+      })
+      uniones.forEach(function (u) {
+        const de = porCodigo[u[0]], a = porCodigo[u[1]]
+        if (!de || !a || a.estado === 'inactivo') return
+        a.sinonimos = unirSinonimos(a.sinonimos, [de.nombre].concat(String(de.sinonimos || '').split(' | ')))
+        de.estado = 'inactivo'
+        de.sinonimos = unirSinonimos(de.sinonimos, ['unido a ' + a.codigo])
+        moverItems(de.id, a.id)
+        res.unidos++
+      })
+      // reescribe la pestaña completa de una vez (mucho más rápido que fila por fila)
+      const n = h.getLastRow()
+      if (n > 1) h.getRange(2, 1, n - 1, cab.length).clearContent()
+      const valores = actuales.map(function (m) { return cab.map(function (c) { return aCelda(m[c]) }) })
+      if (valores.length) h.getRange(2, 1, valores.length, cab.length).setValues(valores)
+      return res
+    })
+  },
+
+  // --- bodega: requerimientos de material
+  requerimientos: function (p, yo) {
+    enObra(yo, p.obra_id)
+    const reqs = leer('Requerimientos').filter(function (r) { return r.obra_id === p.obra_id })
+    const ids = {}
+    reqs.forEach(function (r) { ids[r.id] = true })
+    const items = leer('RequerimientoItems').filter(function (i) { return ids[i.requerimiento_id] })
+    const usuarios = {}
+    leer('Usuarios').forEach(function (u) { usuarios[u.id] = u.nombre })
+    return reqs.sort(function (a, b) { return b.numero - a.numero }).map(function (r) {
+      const o = limpiar(r)
+      o.creado_por_nombre = usuarios[r.creado_por] || ''
+      o.items = items.filter(function (i) { return i.requerimiento_id === r.id }).map(limpiar)
+      return o
+    })
+  },
+
+  guardarRequerimiento: function (p, yo) {
+    enObra(yo, p.obra_id)
+    const items = (p.items || []).filter(function (i) { return i.material_id && Number(i.cantidad) > 0 })
+    if (!items.length) throw new Error('Agrega al menos un material con su cantidad')
+    return conBloqueo(function () {
+      const mats = {}
+      leer('Materiales').forEach(function (m) { mats[m.id] = m })
+      items.forEach(function (i) { if (!mats[i.material_id] || mats[i.material_id].estado === 'inactivo') throw new Error('Hay un material que ya no está en el catálogo') })
+      let r
+      if (p.id) {
+        r = porId('Requerimientos', p.id)
+        enObra(yo, r.obra_id)
+        if (r.estado !== 'pendiente' && yo.rol !== 'admin') throw new Error('Este pedido ya está en cotización y no se puede cambiar')
+        r = actualizar('Requerimientos', r, { fecha_necesaria: p.fecha_necesaria, nota: p.nota })
+        borrar('RequerimientoItems', function (i) { return i.requerimiento_id === p.id })
+        r.id = p.id
+      } else {
+        const numero = leer('Requerimientos').reduce(function (mx, x) { return Math.max(mx, Number(x.numero) || 0) }, 0) + 1
+        r = insertar('Requerimientos', { id: uuid(), numero: numero, obra_id: p.obra_id, fecha: hoyEc(), fecha_necesaria: p.fecha_necesaria, estado: 'pendiente', nota: p.nota, creado_por: yo.id, creado_en: ahora() })
+      }
+      const h = hoja('RequerimientoItems')
+      const cab = TABLAS.RequerimientoItems
+      const filas = items.map(function (i) { return cab.map(function (c) { return aCelda({ id: uuid(), requerimiento_id: r.id, material_id: i.material_id, cantidad: Number(i.cantidad), nota: i.nota }[c]) }) })
+      h.getRange(h.getLastRow() + 1, 1, filas.length, cab.length).setValues(filas)
+      return { id: r.id, numero: r.numero }
+    })
+  },
+
+  /** pendiente → cotizando → comprado, o anulado. El bodeguero solo puede anular sus pedidos pendientes. */
+  estadoRequerimiento: function (p, yo) {
+    const validos = ['pendiente', 'cotizando', 'comprado', 'anulado']
+    if (validos.indexOf(p.estado) < 0) throw new Error('Estado no válido')
+    return conBloqueo(function () {
+      const r = porId('Requerimientos', p.id)
+      enObra(yo, r.obra_id)
+      if (yo.rol === 'bodeguero' && !(p.estado === 'anulado' && r.estado === 'pendiente' && r.creado_por === yo.id)) throw new Error('No tienes permiso para esto')
+      const c = { estado: p.estado }
+      if (p.estado === 'cotizando' && !r.enviado_en) c.enviado_en = ahora()
+      return limpiar(actualizar('Requerimientos', r, c))
+    })
+  },
+
 }
 
 function jornadaEditable(yo, jornadaId) {
@@ -438,4 +596,32 @@ function jornadaEditable(yo, jornadaId) {
   enObra(yo, j.obra_id)
   if (j.estado === 'cerrada' && yo.rol !== 'admin') throw new Error('La jornada está cerrada')
   return j
+}
+
+// ------------------------------------------------------------------ ayudas de bodega
+
+function hoyEc() { return Utilities.formatDate(new Date(), 'America/Guayaquil', 'yyyy-MM-dd') }
+
+/** minúsculas, sin tildes ni signos, espacios simples: para comparar nombres. */
+function normalizar(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
+}
+
+function unirSinonimos(actual, nuevos) {
+  const vistos = {}, out = []
+  String(actual || '').split(' | ').concat(nuevos || []).forEach(function (s) {
+    s = String(s || '').trim()
+    if (s && !vistos[normalizar(s)]) { vistos[normalizar(s)] = true; out.push(s) }
+  })
+  return out.join(' | ')
+}
+
+function siguienteCodigo(todos) {
+  const mx = todos.reduce(function (m, x) { const n = Number(String(x.codigo || '').replace(/\D/g, '')); return n > m ? n : m }, 0)
+  // los productos creados en la app empiezan en MAT-2001 para no chocar con los códigos del borrador (incluidos los excluidos)
+  return 'MAT-' + String(Math.max(mx, 2000) + 1).padStart(4, '0')
+}
+
+function moverItems(deId, aId) {
+  leer('RequerimientoItems').filter(function (i) { return i.material_id === deId }).forEach(function (i) { actualizar('RequerimientoItems', i, { material_id: aId }) })
 }
