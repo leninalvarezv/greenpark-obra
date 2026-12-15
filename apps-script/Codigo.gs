@@ -349,17 +349,20 @@ const ACCIONES = {
     })
   },
 
+  /** Crear una actividad: con "personal" o desde la jornada. Cambiar una existente: solo con "personal". */
   guardarActividad: function (p, yo) {
-    exigir(yo, 'personal')
     const f = p.fila || {}
-    const nombre = String(f.nombre || '').trim()
+    exigir.apply(null, [yo].concat(f.id ? ['personal'] : ['personal', 'jornada']))
+    const nombre = limpiarNombre(f.nombre)
     const unidad = String(f.unidad || '').trim()
     if (nombre.length < 3) throw new Error('Escribe el nombre de la actividad')
     if (!unidad) throw new Error('Escribe la unidad (m2, m3, kg, pto…)')
     return conBloqueo(function () {
       const o = { nombre: nombre, unidad: unidad, activo: f.activo !== false }
       if (f.id) return limpiar(actualizar('Actividades', porId('Actividades', f.id), o))
-      if (leer('Actividades').some(function (a) { return normalizar(a.nombre) === normalizar(nombre) })) throw new Error('Ya existe esa actividad')
+      const igual = leer('Actividades').filter(function (a) { return normalizar(a.nombre) === normalizar(nombre) })[0]
+      // si ya existe (aunque esté oculta) se usa esa y se vuelve a mostrar
+      if (igual) return limpiar(igual.activo ? igual : actualizar('Actividades', igual, { activo: true }))
       return insertar('Actividades', Object.assign({ id: uuid(), creado_en: ahora() }, o))
     })
   },
