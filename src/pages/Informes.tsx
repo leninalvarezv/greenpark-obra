@@ -57,7 +57,7 @@ export default function Informes() {
         tid, nombre: tById[tid]?.nombre ?? '—', dias: new Set(ds.map((d) => d.fecha)).size, horas: ds.reduce((s, d) => s + d.horas, 0),
         acts: [...pa.entries()].map(([aid, o]) => ({ a: aById[aid], ...o, rinde: o.hMedidas ? (o.c / o.hMedidas) * HJ : null })).sort((x, y) => y.h - x.h),
       }
-    }).sort((a, b) => a.nombre.localeCompare(b.nombre))
+    }).sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? ''))
   }, [detalle, tById, aById, HJ])
 
   const actividades = useMemo(() => {
@@ -79,7 +79,7 @@ export default function Informes() {
       const ds = detalle.filter((d) => d.tid === tid)
       const dias = new Set(ds.map((d) => d.fecha))
       return { tid, nombre: tById[tid]?.nombre ?? '—', dias: dias.size, horas: ds.reduce((s, d) => s + d.horas, 0), faltas: diasObra.filter((f) => !dias.has(f)) }
-    }).sort((a, b) => a.nombre.localeCompare(b.nombre))
+    }).sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? ''))
   }, [trab, detalle, diasObra, tById])
 
   const material = useMemo(() => {

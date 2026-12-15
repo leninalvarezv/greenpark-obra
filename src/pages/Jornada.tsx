@@ -17,8 +17,8 @@ export default function Jornada() {
 
   useEffect(() => {
     api<{ trabajadores: Trabajador[]; actividades: Actividad[] }>('catalogos').then((c) => {
-      setTrab(c.trabajadores.sort((a, b) => a.nombre.localeCompare(b.nombre)))
-      setActs(c.actividades.sort((a, b) => a.nombre.localeCompare(b.nombre)))
+      setTrab(c.trabajadores.sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? '')))
+      setActs(c.actividades.sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? '')))
     }).catch((e) => toast((e as Error).message))
   }, [])
   const cargar = useCallback(async () => {
