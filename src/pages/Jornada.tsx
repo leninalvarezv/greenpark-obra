@@ -3,10 +3,10 @@ import { api, subirFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
 import type { Actividad, Grupo, Trabajador } from '../lib/tipos'
 import { esLaborable, fechaLarga, mayuscula, num, repartir, sumarDias } from '../lib/util'
-import { BotonConfirmar, Foto, Modal, useToast } from '../components/ui'
+import { BotonConfirmar, ElegirCasa, Foto, Modal, useToast } from '../components/ui'
 
 export default function Jornada() {
-  const { obra, hoy, puede, horasJornada } = useSesion()
+  const { obra, hoy, puede, horasJornada, casas, todasCasas } = useSesion()
   const toast = useToast()
   const [fecha, setFecha] = useState(hoy)
   const [grupos, setGrupos] = useState<Grupo[] | null>(null)
@@ -34,6 +34,19 @@ export default function Jornada() {
   const sinAsignar = trab.filter((t) => t.activo && !asignados.has(t.id))
   const editable = fecha === hoy || (fecha < hoy && puede('corregir'))
   const sinAvance = (grupos ?? []).filter((g) => g.cantidad == null).length
+  const nombreCasa = (id: string | null) => todasCasas.find((c) => c.id === id)?.nombre ?? 'Sin casa'
+  /** Casa de cada trabajador ya asignado (para avisar si está en otro grupo). */
+  const dondeEsta = useMemo(() => {
+    const m: Record<string, string[]> = {}
+    ;(grupos ?? []).forEach((g) => g.personas.forEach((p) => (m[p.trabajador_id] ??= []).push(g.id)))
+    return m
+  }, [grupos])
+  const porCasa = useMemo(() => {
+    const orden = (id: string | null) => { const i = todasCasas.findIndex((c) => c.id === id); return i < 0 ? 999 : i }
+    const m = new Map<string | null, Grupo[]>()
+    ;[...(grupos ?? [])].sort((a, b) => orden(a.casa_id) - orden(b.casa_id)).forEach((g) => m.set(g.casa_id, [...(m.get(g.casa_id) ?? []), g]))
+    return [...m.entries()]
+  }, [grupos, todasCasas])
 
   async function repetir() {
     if (!obra) return
@@ -82,9 +95,14 @@ export default function Jornada() {
             <>
               <div className="fila entre"><h2>Grupos del día</h2>{editable && <button className="sm pri" onClick={() => setEditando({ g: null })}>+ Asignar grupo</button>}</div>
               {sinAvance > 0 && editable && <p className="mute" style={{ marginTop: -4 }}>En la tarde toca “Anotar avance” en cada grupo.</p>}
-              {grupos.map((g) => (
-                <TarjetaGrupo key={g.id} g={g} act={aById[g.actividad_id]} tById={tById} editable={editable}
-                  onEditar={() => setEditando({ g })} onGuardado={cargar} />
+              {porCasa.map(([casaId, gs]) => (
+                <div key={casaId ?? 'x'}>
+                  {casas.length > 1 && <h3 className="titulo-casa">{nombreCasa(casaId)} <span className="mute">· {gs.reduce((s, g) => s + g.personas.length, 0)} personas</span></h3>}
+                  {gs.map((g) => (
+                    <TarjetaGrupo key={g.id} g={g} act={aById[g.actividad_id]} tById={tById} editable={editable}
+                      onEditar={() => setEditando({ g })} onGuardado={cargar} />
+                  ))}
+                </div>
               ))}
             </>
           )}
@@ -104,7 +122,8 @@ export default function Jornada() {
       )}
 
       {editando && obra && (
-        <FormGrupo obraId={obra.id} fecha={fecha} g={editando.g} pre={editando.pre} acts={acts.filter((a) => a.activo || a.id === editando.g?.actividad_id)}
+        <FormGrupo obraId={obra.id} fecha={fecha} g={editando.g} pre={editando.pre} casas={casas}
+          otroGrupo={(tid, gid) => (dondeEsta[tid] ?? []).filter((x) => x !== gid).map((x) => nombreCasa((grupos ?? []).find((g) => g.id === x)?.casa_id ?? null))} acts={acts.filter((a) => a.activo || a.id === editando.g?.actividad_id)}
           onActividadNueva={(a) => setActs([...acts.filter((x) => x.id !== a.id), a].sort((x, y) => (x.nombre ?? '').localeCompare(y.nombre ?? '')))}
           trab={trab} ocupados={asignados} onCerrar={() => setEditando(null)} onGuardado={() => { setEditando(null); cargar() }} />
       )}
@@ -199,12 +218,14 @@ function TarjetaGrupo({ g, act, tById, editable, onEditar, onGuardado }: {
   )
 }
 
-function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onActividadNueva, onCerrar, onGuardado }: {
-  obraId: string; fecha: string; g: Grupo | null; pre?: string; acts: Actividad[]; trab: Trabajador[]; ocupados: Set<string>
+function FormGrupo({ obraId, fecha, g, pre, casas, otroGrupo, acts, trab, ocupados, onActividadNueva, onCerrar, onGuardado }: {
+  obraId: string; fecha: string; g: Grupo | null; pre?: string; casas: { id: string; nombre: string }[]; otroGrupo: (tid: string, gid?: string) => string[]
+  acts: Actividad[]; trab: Trabajador[]; ocupados: Set<string>
   onActividadNueva: (a: Actividad) => void; onCerrar: () => void; onGuardado: () => void
 }) {
   const toast = useToast()
   const propios = new Set(g?.personas.map((p) => p.trabajador_id) ?? [])
+  const [casaId, setCasaId] = useState(g?.casa_id ?? (casas.length === 1 ? casas[0].id : casas.find((c) => c.id === localStorage.getItem('ultimaCasa'))?.id ?? ''))
   const [actId, setActId] = useState(g?.actividad_id ?? '')
   const [lugar, setLugar] = useState(g?.lugar ?? '')
   const [sel, setSel] = useState<Set<string>>(new Set(g ? propios : pre ? [pre] : []))
@@ -216,11 +237,13 @@ function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onActividadNue
   const toggle = (id: string) => { const s = new Set(sel); if (s.has(id)) s.delete(id); else s.add(id); setSel(s) }
 
   async function guardar() {
+    if (!casaId) return toast('Elige la casa')
     if (!actId) return toast('Elige la actividad')
     if (sel.size === 0) return toast('Elige al menos un trabajador')
     setGuardando(true)
     try {
-      await api('guardarGrupo', { id: g?.id, obra_id: obraId, fecha, actividad_id: actId, lugar, trabajadores: [...sel] })
+      localStorage.setItem('ultimaCasa', casaId)
+      await api('guardarGrupo', { id: g?.id, obra_id: obraId, casa_id: casaId, fecha, actividad_id: actId, lugar, trabajadores: [...sel] })
       toast('Grupo guardado'); onGuardado()
     } catch (e) { toast((e as Error).message) }
     setGuardando(false)
@@ -244,6 +267,7 @@ function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onActividadNue
 
   return (
     <Modal titulo={g ? 'Cambiar grupo' : 'Asignar grupo'} onCerrar={onCerrar}>
+      {casas.length > 1 && (<><label>Casa</label><ElegirCasa casas={casas} valor={casaId} onCambiar={setCasaId} /></>)}
       <label htmlFor="ga">Actividad</label>
       <select id="ga" value={actId} onChange={(e) => setActId(e.target.value)}>
         <option value="">Elegir actividad</option>
@@ -277,7 +301,7 @@ function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onActividadNue
           <label key={t.id}>
             <input type="checkbox" checked={sel.has(t.id)} onChange={() => toggle(t.id)} />
             <span style={{ flex: 1 }}>{t.nombre} <span className="mute">{t.cargo}</span></span>
-            {otro(t.id) && <span className="chip ambar">en otro grupo</span>}
+            {otro(t.id) && <span className="chip ambar">{casas.length > 1 ? 'también en ' + [...new Set(otroGrupo(t.id, g?.id))].join(', ') : 'en otro grupo'}</span>}
           </label>
         ))}
         {lista.length === 0 && <p className="mute">Agrega trabajadores en Ajustes.</p>}

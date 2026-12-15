@@ -1,17 +1,20 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, salir, subirFoto, urlFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import { PERMISOS, PLANTILLAS, type Actividad, type Material, type Obra, type Permiso, type Trabajador, type Usuario } from '../lib/tipos'
+import { PERMISOS, PLANTILLAS, type Actividad, type Casa, type Contratista, type Material, type Obra, type Permiso, type Trabajador, type Usuario } from '../lib/tipos'
 import { buscar, indexar } from '../lib/buscar'
 import { BotonConfirmar, Modal, useToast } from '../components/ui'
 import { UNIDADES } from './Bodega'
+import { ESPECIALIDADES } from './Salidas'
 
-type Seccion = 'cuenta' | 'trabajadores' | 'actividades' | 'usuarios' | 'obras' | 'materiales'
+type Seccion = 'cuenta' | 'trabajadores' | 'contratistas' | 'actividades' | 'usuarios' | 'obras' | 'materiales'
 
 export default function Ajustes() {
   const { puede } = useSesion()
   const secciones: [Seccion, string][] = [
-    ...(puede('personal') ? [['trabajadores', 'Trabajadores'], ['actividades', 'Actividades']] as [Seccion, string][] : []),
+    ...(puede('personal') ? [['trabajadores', 'Trabajadores']] as [Seccion, string][] : []),
+    ...(puede('personal', 'salidas') ? [['contratistas', 'Contratistas']] as [Seccion, string][] : []),
+    ...(puede('personal') ? [['actividades', 'Actividades']] as [Seccion, string][] : []),
     ...(puede('admin') ? [['usuarios', 'Usuarios y accesos'], ['obras', 'Obras'], ['materiales', 'Materiales']] as [Seccion, string][] : []),
     ['cuenta', 'Mi cuenta'],
   ]
@@ -23,6 +26,7 @@ export default function Ajustes() {
       </div>
       {sec === 'cuenta' && <Cuenta />}
       {sec === 'trabajadores' && <Trabajadores />}
+      {sec === 'contratistas' && <Contratistas />}
       {sec === 'actividades' && <Actividades />}
       {sec === 'usuarios' && <Usuarios />}
       {sec === 'obras' && <Obras />}
@@ -66,8 +70,8 @@ function Cuenta() {
 
 function useCatalogos() {
   const toast = useToast()
-  const [d, setD] = useState<{ trabajadores: Trabajador[]; actividades: Actividad[] } | null>(null)
-  const cargar = () => api<{ trabajadores: Trabajador[]; actividades: Actividad[] }>('catalogos').then(setD).catch((e) => toast((e as Error).message))
+  const [d, setD] = useState<{ trabajadores: Trabajador[]; actividades: Actividad[]; contratistas: Contratista[] } | null>(null)
+  const cargar = () => api<{ trabajadores: Trabajador[]; actividades: Actividad[]; contratistas: Contratista[] }>('catalogos').then(setD).catch((e) => toast((e as Error).message))
   useEffect(() => { cargar() }, [])
   return [d, cargar] as const
 }
@@ -100,6 +104,45 @@ function Trabajadores() {
             <input id="tn" value={edit.nombre ?? ''} onChange={(e) => setEdit({ ...edit, nombre: e.target.value })} required />
             <label htmlFor="tc">Cargo (opcional)</label>
             <input id="tc" value={edit.cargo ?? ''} onChange={(e) => setEdit({ ...edit, cargo: e.target.value })} placeholder="Albañil, ayudante, maestro…" />
+            <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={edit.activo !== false} onChange={(e) => setEdit({ ...edit, activo: e.target.checked })} /> Trabaja actualmente</label>
+            <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
+          </form>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function Contratistas() {
+  const toast = useToast()
+  const [d, cargar] = useCatalogos()
+  const [edit, setEdit] = useState<Partial<Contratista> | null>(null)
+  async function guardar(f: Partial<Contratista>) {
+    try { await api('guardarContratista', { fila: f }); toast('Guardado'); setEdit(null); cargar() } catch (e) { toast((e as Error).message) }
+  }
+  if (!d) return <p className="vacio">Cargando…</p>
+  return (
+    <>
+      <div className="fila entre"><h2>Contratistas</h2><button className="sm pri" onClick={() => setEdit({ activo: true, especialidad: '' })}>+ Agregar</button></div>
+      <p className="mute">Eléctricos, ceramiqueros y otros que retiran material de bodega. También se pueden crear al registrar una salida.</p>
+      <div className="card">
+        {d.contratistas.length === 0 && <p className="mute">Todavía no hay contratistas.</p>}
+        {[...d.contratistas].sort((a, b) => Number(b.activo) - Number(a.activo) || (a.nombre ?? '').localeCompare(b.nombre ?? '')).map((c) => (
+          <button key={c.id} className="resultado" onClick={() => setEdit(c)}>
+            <span><b>{c.nombre}</b> {!c.activo && <span className="chip rojo">ya no trabaja</span>}<span className="mute" style={{ display: 'block' }}>{c.especialidad || 'Sin especialidad'}</span></span><span className="mas">›</span>
+          </button>
+        ))}
+      </div>
+      {edit && (
+        <Modal titulo={edit.id ? 'Contratista' : 'Nuevo contratista'} onCerrar={() => setEdit(null)}>
+          <form onSubmit={(e) => { e.preventDefault(); guardar(edit) }}>
+            <label htmlFor="cn2">Nombre</label>
+            <input id="cn2" value={edit.nombre ?? ''} onChange={(e) => setEdit({ ...edit, nombre: e.target.value })} required />
+            <label>Especialidad</label>
+            <div className="fila envolver">
+              {ESPECIALIDADES.map((x) => <button key={x} type="button" className={'sm' + (edit.especialidad === x ? ' pri' : '')} onClick={() => setEdit({ ...edit, especialidad: x })}>{x}</button>)}
+            </div>
+            <input aria-label="Otra especialidad" style={{ marginTop: 6 }} value={edit.especialidad ?? ''} onChange={(e) => setEdit({ ...edit, especialidad: e.target.value })} placeholder="Otra" />
             <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={edit.activo !== false} onChange={(e) => setEdit({ ...edit, activo: e.target.checked })} /> Trabaja actualmente</label>
             <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
           </form>
@@ -223,7 +266,7 @@ function Usuarios() {
 }
 
 function Obras() {
-  const { obras, recargar } = useSesion()
+  const { obras, todasCasas, recargar } = useSesion()
   const toast = useToast()
   const [edit, setEdit] = useState<Partial<Obra> | null>(null)
   async function guardar(e: React.FormEvent) {
@@ -236,7 +279,7 @@ function Obras() {
       <div className="card">
         {obras.map((o) => (
           <button key={o.id} className="resultado" onClick={() => setEdit(o)}>
-            <span><b>{o.nombre}</b> {!o.activa && <span className="chip rojo">terminada</span>}<span className="mute" style={{ display: 'block' }}>{o.ubicacion || '—'}</span></span><span className="mas">›</span>
+            <span><b>{o.nombre}</b> {!o.activa && <span className="chip rojo">terminada</span>}<span className="mute" style={{ display: 'block' }}>{todasCasas.filter((c) => c.obra_id === o.id && c.activa).map((c) => c.nombre).join(', ') || o.ubicacion || '—'}</span></span><span className="mas">›</span>
           </button>
         ))}
       </div>
@@ -250,6 +293,7 @@ function Obras() {
             <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={edit.activa !== false} onChange={(e) => setEdit({ ...edit, activa: e.target.checked })} /> En ejecución</label>
             <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
           </form>
+          {edit.id && <CasasDeObra obraId={edit.id} casas={todasCasas.filter((c) => c.obra_id === edit.id)} onCambio={recargar} />}
         </Modal>
       )}
     </>
@@ -405,6 +449,36 @@ function DepuracionInicial({ mats, onListo }: { mats: Material[]; onListo: () =>
           </div>
         </>
       )}
+    </div>
+  )
+}
+
+/** Casas de una obra: se agregan y se marcan como terminadas. */
+function CasasDeObra({ obraId, casas, onCambio }: { obraId: string; casas: Casa[]; onCambio: () => Promise<void> }) {
+  const toast = useToast()
+  const [nombre, setNombre] = useState('')
+  const [guardando, setGuardando] = useState(false)
+  async function guardar(fila: Partial<Casa>) {
+    setGuardando(true)
+    try { await api('guardarCasa', { fila }); await onCambio(); setNombre('') } catch (e) { toast((e as Error).message) }
+    setGuardando(false)
+  }
+  return (
+    <div className="card verde" style={{ marginTop: 14 }}>
+      <h3>Casas de la obra</h3>
+      <p className="mute" style={{ margin: '2px 0 6px' }}>En Jornada, Bodega e Informes se elige la casa con un toque.</p>
+      <div className="lista-check">
+        {casas.map((c) => (
+          <label key={c.id}>
+            <input type="checkbox" checked={c.activa} disabled={guardando} onChange={(e) => guardar({ id: c.id, nombre: c.nombre, activa: e.target.checked })} />
+            <span style={{ flex: 1 }}>{c.nombre}</span>{!c.activa && <span className="chip">terminada</span>}
+          </label>
+        ))}
+      </div>
+      <div className="fila" style={{ marginTop: 8 }}>
+        <input aria-label="Nombre de la casa nueva" value={nombre} onChange={(e) => setNombre(e.target.value)} placeholder="Ej.: Casa 11" />
+        <button type="button" className="pri" style={{ flex: "none" }} disabled={guardando || nombre.trim().length < 2} onClick={() => guardar({ obra_id: obraId, nombre })}>Agregar</button>
+      </div>
     </div>
   )
 }

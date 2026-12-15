@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { alCambiarSesion, api, hayToken } from './api'
-import type { Obra, Perfil, Permiso } from './tipos'
+import type { Casa, Obra, Perfil, Permiso } from './tipos'
 import { hoy as hoyLocal } from './util'
 
 interface Ctx {
@@ -8,6 +8,10 @@ interface Ctx {
   perfil: Perfil | null
   obras: Obra[]
   obra: Obra | null
+  /** Casas activas de la obra elegida. */
+  casas: Casa[]
+  /** Todas las casas (también las terminadas) de las obras del usuario. */
+  todasCasas: Casa[]
   elegirObra: (id: string) => void
   recargar: () => Promise<void>
   cargando: boolean
@@ -24,6 +28,7 @@ export function SesionProvider({ children }: { children: ReactNode }) {
   const [conectado, setConectado] = useState(hayToken())
   const [perfil, setPerfil] = useState<Perfil | null>(null)
   const [obras, setObras] = useState<Obra[]>([])
+  const [todasCasas, setCasas] = useState<Casa[]>([])
   const [obraId, setObraId] = useState<string | null>(() => localStorage.getItem('obra'))
   const [hoy, setHoy] = useState(hoyLocal())
   const [horasJornada, setHoras] = useState(9)
@@ -35,8 +40,8 @@ export function SesionProvider({ children }: { children: ReactNode }) {
   const recargar = async () => {
     setCargando(true); setError('')
     try {
-      const d = await api<{ perfil: Perfil; obras: Obra[]; hoy: string; horas_jornada: number }>('inicio')
-      setPerfil(d.perfil); setObras(d.obras); setHoy(d.hoy); setHoras(d.horas_jornada)
+      const d = await api<{ perfil: Perfil; obras: Obra[]; casas: Casa[]; hoy: string; horas_jornada: number }>('inicio')
+      setPerfil(d.perfil); setObras(d.obras); setCasas((d.casas ?? []).sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? '', undefined, { numeric: true }))); setHoy(d.hoy); setHoras(d.horas_jornada)
     } catch (e) { setError((e as Error).message) }
     setCargando(false)
   }
@@ -44,8 +49,9 @@ export function SesionProvider({ children }: { children: ReactNode }) {
 
   const activas = obras.filter((o) => o.activa)
   const obra = activas.find((o) => o.id === obraId) ?? activas[0] ?? null
+  const casas = todasCasas.filter((c) => c.obra_id === obra?.id && c.activa)
   const elegirObra = (id: string) => { localStorage.setItem('obra', id); setObraId(id) }
   const puede = (...ps: Permiso[]) => !!perfil && (perfil.permisos.includes('admin') || ps.some((p) => perfil.permisos.includes(p)))
 
-  return <SesionCtx.Provider value={{ conectado, perfil, obras, obra, elegirObra, recargar, cargando, error, hoy, horasJornada, puede }}>{children}</SesionCtx.Provider>
+  return <SesionCtx.Provider value={{ conectado, perfil, obras, obra, casas, todasCasas, elegirObra, recargar, cargando, error, hoy, horasJornada, puede }}>{children}</SesionCtx.Provider>
 }
