@@ -279,6 +279,7 @@ function Materiales() {
     <>
       <h2>Materiales ({activos.length})</h2>
       <p className="mute">Lista única de productos. Si el bodeguero creó uno que ya existía, ábrelo y usa “Es el mismo que…”.</p>
+      <DepuracionInicial mats={mats} onListo={cargar} />
       <div className="card">
         <input type="search" placeholder="Buscar material…" value={q} onChange={(e) => setQ(e.target.value)} />
         {q.trim().length < 2 && (
@@ -349,5 +350,61 @@ function EditarMaterial({ m, idx, onCerrar, onListo }: { m: Material; idx: Retur
         </div>
       )}
     </Modal>
+  )
+}
+
+/** Depuración única del catálogo cargado desde las facturas: quita lo que no es de obra, une duplicados y ordena por categoría. */
+function DepuracionInicial({ mats, onListo }: { mats: Material[]; onListo: () => void }) {
+  const toast = useToast()
+  type Res = { filas: { codigo: string; nombre: string; categoria: string; unidad: string }[]; res: { eliminados: number; unidos: number; quitados: string[]; uniones: string[] } }
+  const [r, setR] = useState<Res | null>(null)
+  const [aplicando, setAplicando] = useState(false)
+  if (!mats.some((m) => m.activo && m.categoria === 'Sin categoría')) return null
+  const antes = mats.filter((m) => m.activo).length
+  async function calcular() {
+    const { depurar } = await import('../lib/depurar-catalogo')
+    setR(depurar(mats) as Res)
+  }
+  async function aplicar() {
+    if (!r) return
+    setAplicando(true)
+    try {
+      const x = await api<{ productos: number }>('cargarCatalogo', { filas: r.filas })
+      toast(`Catálogo depurado: ${x.productos} productos`); setR(null); onListo()
+    } catch (e) { toast((e as Error).message) }
+    setAplicando(false)
+  }
+  const cats: Record<string, number> = {}
+  r?.filas.forEach((f) => { cats[f.categoria] = (cats[f.categoria] ?? 0) + 1 })
+  return (
+    <div className="card ambar">
+      <h3>Depuración del catálogo</h3>
+      <p className="mute">El catálogo viene de las facturas: tiene comida, servicios de vehículos y productos repetidos con nombres distintos. Revisa el resultado antes de aplicarlo.</p>
+      {!r ? <button className="pri ancho" onClick={calcular}>Ver cómo queda</button> : (
+        <>
+          <div className="kpis">
+            <div className="kpi"><b>{antes}</b><span>productos hoy</span></div>
+            <div className="kpi"><b>{r.filas.length}</b><span>después</span></div>
+            <div className="kpi"><b>{r.res.unidos}</b><span>repetidos unidos</span></div>
+          </div>
+          <details><summary>Por categoría</summary>
+            {Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([c, n]) => <div key={c} className="fila entre"><span>{c}</span><span className="mute">{n}</span></div>)}
+          </details>
+          <details><summary>Se quitan {r.res.eliminados} que no son material de obra</summary>
+            <p className="mute">{r.res.quitados.join(' · ')}</p>
+          </details>
+          <details><summary>Se unen {r.res.unidos} repetidos (el nombre viejo queda como otro nombre para buscar)</summary>
+            {r.res.uniones.map((u, i) => <div key={i} className="mute" style={{ padding: '2px 0' }}>{u}</div>)}
+          </details>
+          <details><summary>Quedan en “Varios” ({cats['Varios'] ?? 0})</summary>
+            <p className="mute">{r.filas.filter((f) => f.categoria === 'Varios').map((f) => f.nombre).join(' · ')}</p>
+          </details>
+          <div className="fila" style={{ marginTop: 12 }}>
+            <button onClick={() => setR(null)}>Cancelar</button>
+            <BotonConfirmar className="pri" onConfirmar={aplicar}>{aplicando ? 'Aplicando…' : 'Aplicar depuración'}</BotonConfirmar>
+          </div>
+        </>
+      )}
+    </div>
   )
 }

@@ -1,5 +1,6 @@
+// @ts-nocheck — depuración única del catálogo sacado de las facturas (se puede borrar después de aplicarla).
 // Depuración del catálogo de materiales (sacado de las facturas). Entrada: [{codigo,nombre,categoria,unidad,sinonimos,foto_id,activo}]
-function depurar(mats) {
+export function depurar(mats) {
   const c = (n) => 'MAT-' + String(n).padStart(4, '0')
   const ELIMINAR = [
     // comida, bebidas y restaurante
@@ -108,20 +109,20 @@ function depurar(mats) {
 
   const porCodigo = new Map(mats.map((m) => [m.codigo, { ...m }]))
   const fuera = new Set(ELIMINAR)
-  const res = { eliminados: 0, unidos: 0, sinEncontrar: [] }
+  const res = { eliminados: 0, unidos: 0, sinEncontrar: [], quitados: [], uniones: [] }
   for (const k of ELIMINAR) if (!porCodigo.has(k)) res.sinEncontrar.push(k)
   for (const [de, a] of UNIR) {
     const d = porCodigo.get(de), t = porCodigo.get(a)
     if (!d || !t) { res.sinEncontrar.push(de + '→' + a); continue }
     t.sinonimos = unirSin(t.sinonimos, d.nombre, d.sinonimos)
     t.foto_id = t.foto_id || d.foto_id
-    fuera.add(de); res.unidos++
+    fuera.add(de); res.unidos++; res.uniones.push(d.nombre + '  →  ' + (NOMBRE[Number(a.slice(4))]?.[0] || t.nombre))
   }
   const catDe = {}
   Object.entries(CAT).forEach(([cat, ns]) => ns.forEach((n) => { catDe[c(n)] = cat }))
   const filas = []
   for (const m of porCodigo.values()) {
-    if (fuera.has(m.codigo)) { if (ELIMINAR.includes(m.codigo)) res.eliminados++; continue }
+    if (fuera.has(m.codigo)) { if (ELIMINAR.includes(m.codigo)) { res.eliminados++; res.quitados.push(m.nombre) } continue }
     if (m.activo === false) continue
     const n = Number(m.codigo.replace(/\D/g, ''))
     const original = m.nombre
