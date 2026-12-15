@@ -294,6 +294,9 @@ function Obras() {
             <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
           </form>
           {edit.id && <CasasDeObra obraId={edit.id} casas={todasCasas.filter((c) => c.obra_id === edit.id)} onCambio={recargar} />}
+          {edit.id && edit.activa !== false && obras.filter((o) => o.activa && o.id !== edit.id).length > 0 && (
+            <UnirObra obra={edit as Obra} otras={obras.filter((o) => o.activa && o.id !== edit.id)} onListo={async () => { setEdit(null); await recargar() }} />
+          )}
         </Modal>
       )}
     </>
@@ -480,5 +483,25 @@ function CasasDeObra({ obraId, casas, onCambio }: { obraId: string; casas: Casa[
         <button type="button" className="pri" style={{ flex: "none" }} disabled={guardando || nombre.trim().length < 2} onClick={() => guardar({ obra_id: obraId, nombre })}>Agregar</button>
       </div>
     </div>
+  )
+}
+
+/** Para una obra creada aparte que en realidad es una casa de otra obra. */
+function UnirObra({ obra, otras, onListo }: { obra: Obra; otras: Obra[]; onListo: () => Promise<void> }) {
+  const toast = useToast()
+  const [a, setA] = useState('')
+  async function unir() {
+    try { await api('unirObra', { de: obra.id, a }); toast('Obras unidas'); await onListo() } catch (e) { toast((e as Error).message) }
+  }
+  return (
+    <details style={{ marginTop: 14 }}>
+      <summary className="mute">Esta obra es parte de otra obra…</summary>
+      <p className="mute">Sus casas, grupos, pedidos y salidas pasan a la obra elegida y esta queda desactivada.</p>
+      <select aria-label="Obra a la que se une" value={a} onChange={(e) => setA(e.target.value)}>
+        <option value="">Elegir obra</option>
+        {otras.map((o) => <option key={o.id} value={o.id}>{o.nombre}</option>)}
+      </select>
+      {a && <BotonConfirmar className="pri ancho" onConfirmar={unir}>Unir a {otras.find((o) => o.id === a)?.nombre}</BotonConfirmar>}
+    </details>
   )
 }
