@@ -8,9 +8,20 @@
  */
 
 const VERSION = 1
-// Hoja de cálculo que sirve de base de datos (el id está en su URL: /spreadsheets/d/<ID>/edit)
-const ID_HOJA = '1j-0Qd38cOiOwZC9--MzlJ35dYfK6xuSbV-WuOv6MMS4'
-const libro = function () { return SpreadsheetApp.openById(ID_HOJA) }
+// Hoja de cálculo que sirve de base de datos. La primera vez el script la crea en la cuenta
+// que lo publica y guarda su id en las propiedades del script (ID_HOJA).
+let LIBRO_CACHE = null
+const libro = function () {
+  if (LIBRO_CACHE) return LIBRO_CACHE
+  const props = PropertiesService.getScriptProperties()
+  const id = props.getProperty('ID_HOJA')
+  if (id) LIBRO_CACHE = SpreadsheetApp.openById(id)
+  else {
+    LIBRO_CACHE = SpreadsheetApp.create('Greenpark obra - datos')
+    props.setProperty('ID_HOJA', LIBRO_CACHE.getId())
+  }
+  return LIBRO_CACHE
+}
 const DURACION_SESION_HORAS = 24 * 14
 
 const TABLAS = {
@@ -34,11 +45,24 @@ const BOOLEANOS = ['activo', 'activa']
 // ------------------------------------------------------------------ entrada
 
 function doGet() {
+  asegurarInstalacion()
   return json({ ok: true, app: 'greenpark-obra', version: VERSION })
+}
+
+/** Instala las pestañas la primera vez que llega una petición (por si no se ejecutó instalar() desde el editor). */
+function asegurarInstalacion() {
+  const props = PropertiesService.getScriptProperties()
+  if (props.getProperty('INSTALADO') === String(VERSION)) return
+  conBloqueo(function () {
+    if (props.getProperty('INSTALADO') === String(VERSION)) return
+    instalar()
+    props.setProperty('INSTALADO', String(VERSION))
+  })
 }
 
 function doPost(e) {
   try {
+    asegurarInstalacion()
     const p = JSON.parse(e.postData.contents)
     const fn = ACCIONES[p.accion]
     if (!fn) throw new Error('Acción desconocida')

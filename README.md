@@ -30,13 +30,13 @@ Celular (GitHub Pages)  ──POST JSON──►  Google Apps Script (Web App)  
 
 ### 1. La hoja y el backend
 
-1. Crea una hoja nueva en [sheets.new](https://sheets.new) y llámala **Greenpark obra - datos**. Copia su id (lo que va entre `/d/` y `/edit` en la dirección).
-2. Crea un proyecto en [script.google.com/create](https://script.google.com/create).
-3. Borra lo que aparece en `Código.gs`, pega todo el contenido de [`apps-script/Codigo.gs`](apps-script/Codigo.gs) y cambia `ID_HOJA` por el id de tu hoja.
-4. (Opcional) En **Configuración del proyecto**, marca **Mostrar el archivo de manifiesto "appsscript.json"** y reemplázalo con [`apps-script/appsscript.json`](apps-script/appsscript.json).
-5. Guarda. Arriba elige la función **instalar** y dale a **Ejecutar**. Acepta los permisos (Google avisa "app no verificada": **Configuración avanzada > Ir a…**). Se crean las pestañas y la carpeta de fotos.
-6. **Implementar > Nueva implementación > tipo Aplicación web**. Ejecutar como: **Yo**. Quién tiene acceso: **Cualquier usuario**. Implementar y copia la **URL de la aplicación web** (termina en `/exec`).
-7. Pega esa URL en [`src/config.ts`](src/config.ts) (o pásasela a Claude para que la ponga).
+1. Entra a [script.google.com](https://script.google.com) con la cuenta de Google de la empresa y crea un **Nuevo proyecto** (llámalo **Greenpark obra - backend**).
+2. Borra lo que aparece en `Código.gs` y pega todo el contenido de [`apps-script/Codigo.gs`](apps-script/Codigo.gs). Guarda.
+3. (Opcional) En **Configuración del proyecto**, marca **Mostrar el archivo de manifiesto "appsscript.json"** y reemplázalo con [`apps-script/appsscript.json`](apps-script/appsscript.json).
+4. **Implementar > Nueva implementación > tipo Aplicación web**. Ejecutar como: **Yo**. Quién tiene acceso: **Cualquiera**. Acepta los permisos si Google los pide ("app no verificada": **Configuración avanzada > Ir a…**). Copia la **URL de la aplicación web** (termina en `/exec`).
+5. Pega esa URL en [`src/config.ts`](src/config.ts) (o pásasela a Claude para que la ponga).
+
+La primera vez que la app llama al backend, el script crea solo la hoja **Greenpark obra - datos** en el Drive de esa cuenta, con todas sus pestañas y la carpeta de fotos. Si tienes varias cuentas de Google abiertas en el navegador, no hace falta ejecutar nada desde el editor: el editor a veces usa la cuenta equivocada.
 
 > Cuando cambie `Codigo.gs`: pega el código nuevo y usa **Implementar > Gestionar implementaciones > editar (lápiz) > Versión: nueva**. Así la URL no cambia.
 
