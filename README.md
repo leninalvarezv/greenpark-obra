@@ -30,10 +30,10 @@ Celular (GitHub Pages)  ──POST JSON──►  Google Apps Script (Web App)  
 
 ### 1. La hoja y el backend
 
-1. Crea una hoja nueva en [sheets.new](https://sheets.new) y llámala **Greenpark obra - datos**.
-2. Menú **Extensiones > Apps Script**.
-3. Borra lo que aparece en `Código.gs` y pega todo el contenido de [`apps-script/Codigo.gs`](apps-script/Codigo.gs).
-4. En el engranaje **Configuración del proyecto**, marca **Mostrar el archivo de manifiesto "appsscript.json"**. Vuelve al editor, abre `appsscript.json` y reemplázalo con [`apps-script/appsscript.json`](apps-script/appsscript.json).
+1. Crea una hoja nueva en [sheets.new](https://sheets.new) y llámala **Greenpark obra - datos**. Copia su id (lo que va entre `/d/` y `/edit` en la dirección).
+2. Crea un proyecto en [script.google.com/create](https://script.google.com/create).
+3. Borra lo que aparece en `Código.gs`, pega todo el contenido de [`apps-script/Codigo.gs`](apps-script/Codigo.gs) y cambia `ID_HOJA` por el id de tu hoja.
+4. (Opcional) En **Configuración del proyecto**, marca **Mostrar el archivo de manifiesto "appsscript.json"** y reemplázalo con [`apps-script/appsscript.json`](apps-script/appsscript.json).
 5. Guarda. Arriba elige la función **instalar** y dale a **Ejecutar**. Acepta los permisos (Google avisa "app no verificada": **Configuración avanzada > Ir a…**). Se crean las pestañas y la carpeta de fotos.
 6. **Implementar > Nueva implementación > tipo Aplicación web**. Ejecutar como: **Yo**. Quién tiene acceso: **Cualquier usuario**. Implementar y copia la **URL de la aplicación web** (termina en `/exec`).
 7. Pega esa URL en [`src/config.ts`](src/config.ts) (o pásasela a Claude para que la ponga).

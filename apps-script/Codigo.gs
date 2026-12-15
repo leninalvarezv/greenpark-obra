@@ -8,6 +8,9 @@
  */
 
 const VERSION = 1
+// Hoja de cálculo que sirve de base de datos (el id está en su URL: /spreadsheets/d/<ID>/edit)
+const ID_HOJA = '1t_Bwb8XDSbczMJH9ekF5Bnsib2-auAZdCuO9MMKXNMw'
+const libro = function () { return SpreadsheetApp.openById(ID_HOJA) }
 const DURACION_SESION_HORAS = 24 * 14
 
 const TABLAS = {
@@ -53,7 +56,7 @@ function json(o) {
 
 /** Ejecutar una vez desde el editor: crea las pestañas y la carpeta de fotos. */
 function instalar() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet()
+  const ss = libro()
   Object.keys(TABLAS).forEach(function (nombre) {
     let h = ss.getSheetByName(nombre)
     if (!h) h = ss.insertSheet(nombre)
@@ -71,7 +74,7 @@ function instalar() {
 // ------------------------------------------------------------------ tablas
 
 function hoja(nombre) {
-  const h = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(nombre)
+  const h = libro().getSheetByName(nombre)
   if (!h) throw new Error('Falta la pestaña ' + nombre + '. Ejecuta instalar().')
   return h
 }
@@ -171,7 +174,7 @@ function carpetaFotos() {
   const props = PropertiesService.getScriptProperties()
   const id = props.getProperty('CARPETA_FOTOS')
   if (id) { try { return DriveApp.getFolderById(id) } catch (e) { /* se recrea */ } }
-  const ss = DriveApp.getFileById(SpreadsheetApp.getActiveSpreadsheet().getId())
+  const ss = DriveApp.getFileById(libro().getId())
   const padre = ss.getParents().hasNext() ? ss.getParents().next() : DriveApp.getRootFolder()
   const c = padre.createFolder('Greenpark obra - fotos')
   props.setProperty('CARPETA_FOTOS', c.getId())
