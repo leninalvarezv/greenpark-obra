@@ -86,7 +86,16 @@ assert.equal(inf.acumulado[act.id], 27)
 // trabajadores y actividades
 llamar('guardarTrabajador', { fila: { nombre: 'Pedro Pérez', cargo: 'Albañil' } }, tr)
 assert.throws(() => llamar('guardarTrabajador', { fila: { nombre: 'pedro perez' } }, tr), /Ya existe/)
-llamar('guardarActividad', { fila: { nombre: 'Picado de paredes', unidad: 'm2' } }, tr)
+const pic = llamar('guardarActividad', { fila: { nombre: 'picado de paredes', unidad: 'm2' } }, tr)
+assert.equal(pic.nombre, 'Picado de paredes')
+assert.equal(llamar('guardarActividad', { fila: { nombre: 'Picado de  paredes', unidad: 'm2' } }, tr).id, pic.id, 'no duplica')
+// desde la jornada (solo permiso jornada) se puede crear, pero no cambiar
+llamar('guardarUsuario', { fila: { usuario: 'jefe', nombre: 'Jefe de grupo', clave: 'jefe123', permisos: ['jornada'], obras: ['O7'] } }, tok)
+const tj = llamar('login', { usuario: 'jefe', clave: 'jefe123' }).token
+const sell = llamar('guardarActividad', { fila: { nombre: 'Sellado de juntas', unidad: 'm' } }, tj)
+assert.throws(() => llamar('guardarActividad', { fila: { id: sell.id, nombre: 'Otro', unidad: 'm' } }, tj), /permiso/)
+llamar('guardarActividad', { fila: { id: sell.id, nombre: 'Sellado de juntas', unidad: 'm', activo: false } }, tr)
+assert.equal(llamar('guardarActividad', { fila: { nombre: 'sellado de juntas', unidad: 'm' } }, tj).activo, true, 'reactiva la oculta')
 
 // --- bodega
 assert.throws(() => llamar('materiales', {}, tr), /permiso/)

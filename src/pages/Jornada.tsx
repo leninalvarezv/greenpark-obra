@@ -105,6 +105,7 @@ export default function Jornada() {
 
       {editando && obra && (
         <FormGrupo obraId={obra.id} fecha={fecha} g={editando.g} pre={editando.pre} acts={acts.filter((a) => a.activo || a.id === editando.g?.actividad_id)}
+          onActividadNueva={(a) => setActs([...acts.filter((x) => x.id !== a.id), a].sort((x, y) => (x.nombre ?? '').localeCompare(y.nombre ?? '')))}
           trab={trab} ocupados={asignados} onCerrar={() => setEditando(null)} onGuardado={() => { setEditando(null); cargar() }} />
       )}
     </>
@@ -198,8 +199,9 @@ function TarjetaGrupo({ g, act, tById, editable, onEditar, onGuardado }: {
   )
 }
 
-function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onCerrar, onGuardado }: {
-  obraId: string; fecha: string; g: Grupo | null; pre?: string; acts: Actividad[]; trab: Trabajador[]; ocupados: Set<string>; onCerrar: () => void; onGuardado: () => void
+function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onActividadNueva, onCerrar, onGuardado }: {
+  obraId: string; fecha: string; g: Grupo | null; pre?: string; acts: Actividad[]; trab: Trabajador[]; ocupados: Set<string>
+  onActividadNueva: (a: Actividad) => void; onCerrar: () => void; onGuardado: () => void
 }) {
   const toast = useToast()
   const propios = new Set(g?.personas.map((p) => p.trabajador_id) ?? [])
@@ -207,6 +209,8 @@ function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onCerrar, onGu
   const [lugar, setLugar] = useState(g?.lugar ?? '')
   const [sel, setSel] = useState<Set<string>>(new Set(g ? propios : pre ? [pre] : []))
   const [guardando, setGuardando] = useState(false)
+  const [nueva, setNueva] = useState<{ nombre: string; unidad: string } | null>(null)
+  const [creando, setCreando] = useState(false)
   const otro = (id: string) => ocupados.has(id) && !propios.has(id)
   const lista = trab.filter((t) => t.activo || propios.has(t.id)).sort((a, b) => Number(otro(a.id)) - Number(otro(b.id)))
   const toggle = (id: string) => { const s = new Set(sel); if (s.has(id)) s.delete(id); else s.add(id); setSel(s) }
@@ -221,6 +225,17 @@ function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onCerrar, onGu
     } catch (e) { toast((e as Error).message) }
     setGuardando(false)
   }
+  async function crearActividad() {
+    if (!nueva) return
+    if (nueva.nombre.trim().length < 3) return toast('Escribe el nombre de la actividad')
+    if (!nueva.unidad.trim()) return toast('Escribe en qué se mide (m2, m3, kg…)')
+    setCreando(true)
+    try {
+      const a = await api<Actividad>('guardarActividad', { fila: nueva })
+      onActividadNueva(a); setActId(a.id); setNueva(null); toast('Actividad lista')
+    } catch (e) { toast((e as Error).message) }
+    setCreando(false)
+  }
   async function quitar() {
     if (!g) return
     try { await api('borrarGrupo', { id: g.id }); toast('Grupo eliminado'); onGuardado() }
@@ -234,6 +249,26 @@ function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onCerrar, onGu
         <option value="">Elegir actividad</option>
         {acts.map((a) => <option key={a.id} value={a.id}>{a.nombre} ({a.unidad})</option>)}
       </select>
+      {!nueva ? (
+        <button type="button" className="sm" style={{ marginTop: 6 }} onClick={() => setNueva({ nombre: '', unidad: 'm2' })}>+ No está: crear actividad nueva</button>
+      ) : (
+        <div className="card verde" style={{ marginTop: 8, marginBottom: 0 }}>
+          <b>Actividad nueva</b>
+          <label htmlFor="nan">Nombre</label>
+          <input id="nan" value={nueva.nombre} onChange={(e) => setNueva({ ...nueva, nombre: e.target.value })} placeholder="Ej.: Picado de paredes" autoFocus />
+          <label htmlFor="nau">Se mide en</label>
+          <div className="fila envolver">
+            {['m2', 'm3', 'm', 'kg', 'pto', 'u', 'h'].map((u) => (
+              <button key={u} type="button" className={'sm' + (nueva.unidad === u ? ' pri' : '')} onClick={() => setNueva({ ...nueva, unidad: u })}>{u}</button>
+            ))}
+            <input id="nau" aria-label="Otra unidad" value={nueva.unidad} onChange={(e) => setNueva({ ...nueva, unidad: e.target.value })} style={{ width: 90, minHeight: 38 }} />
+          </div>
+          <div className="fila" style={{ marginTop: 10 }}>
+            <button type="button" className="sm" onClick={() => setNueva(null)}>Cancelar</button>
+            <button type="button" className="sm pri" style={{ flex: 1 }} onClick={crearActividad} disabled={creando}>{creando ? 'Creando…' : 'Crear y usar'}</button>
+          </div>
+        </div>
+      )}
       <label htmlFor="gl">Dónde (opcional)</label>
       <input id="gl" value={lugar} onChange={(e) => setLugar(e.target.value)} placeholder="Planta alta, fachada, eje 3…" />
       <label>Quiénes ({sel.size})</label>
