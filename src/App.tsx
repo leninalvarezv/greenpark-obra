@@ -22,7 +22,7 @@ export default function App() {
   )
   if (!conectado) return <Login />
   if (!perfil && error) return <main><div className="card"><p>{error}</p><div className="fila"><button className="pri" onClick={recargar}>Reintentar</button><button onClick={salir}>Salir</button></div></div></main>
-  if (cargando || !perfil) return <main><p className="vacio">Cargando…</p></main>
+  if (!perfil) return <main><p className="vacio">{cargando ? 'Cargando…' : ''}</p></main>
 
   const tabs = [
     ...(puede('jornada') ? [['/jornada', 'Jornada', I.jornada] as const] : []),
