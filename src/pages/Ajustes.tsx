@@ -1,172 +1,353 @@
-import { useEffect, useState } from 'react'
-import { api, salir } from '../lib/api'
+import { useEffect, useMemo, useState } from 'react'
+import { api, salir, subirFoto, urlFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import type { Obra, Perfil, Rubro, Trabajador } from '../lib/tipos'
-import { num } from '../lib/util'
+import { PERMISOS, PLANTILLAS, type Actividad, type Material, type Obra, type Permiso, type Trabajador, type Usuario } from '../lib/tipos'
+import { buscar, indexar } from '../lib/buscar'
 import { BotonConfirmar, Modal, useToast } from '../components/ui'
+import { UNIDADES } from './Bodega'
 
-type Campo = { k: string; l: string; tipo?: 'number' | 'select' | 'password'; ops?: [string, string][]; req?: boolean; ph?: string }
+type Seccion = 'cuenta' | 'trabajadores' | 'actividades' | 'usuarios' | 'obras' | 'materiales'
 
-/** Formulario genérico en un modal: devuelve los valores tal cual (números como number o null). */
-function FormModal({ titulo, campos, inicial, onGuardar, onBorrar, onCerrar }: {
-  titulo: string; campos: Campo[]; inicial: Record<string, unknown>
-  onGuardar: (v: Record<string, unknown>) => Promise<boolean>; onBorrar?: () => Promise<void>; onCerrar: () => void
-}) {
-  const [v, setV] = useState<Record<string, string>>(Object.fromEntries(campos.map((c) => [c.k, inicial[c.k] == null ? '' : String(inicial[c.k])])))
-  const [guardando, setGuardando] = useState(false)
-  async function enviar(e: React.FormEvent) {
-    e.preventDefault(); setGuardando(true)
-    const out = Object.fromEntries(campos.map((c) => [c.k, c.tipo === 'number' ? (v[c.k] === '' ? null : Number(v[c.k])) : v[c.k].trim() || null]))
-    if (await onGuardar(out)) onCerrar()
-    setGuardando(false)
-  }
+export default function Ajustes() {
+  const { puede } = useSesion()
+  const secciones: [Seccion, string][] = [
+    ...(puede('personal') ? [['trabajadores', 'Trabajadores'], ['actividades', 'Actividades']] as [Seccion, string][] : []),
+    ...(puede('admin') ? [['usuarios', 'Usuarios y accesos'], ['obras', 'Obras'], ['materiales', 'Materiales']] as [Seccion, string][] : []),
+    ['cuenta', 'Mi cuenta'],
+  ]
+  const [sec, setSec] = useState<Seccion>(secciones[0][0])
   return (
-    <Modal titulo={titulo} onCerrar={onCerrar}>
-      <form onSubmit={enviar}>
-        {campos.map((c) => (
-          <div key={c.k}>
-            <label htmlFor={'f_' + c.k}>{c.l}</label>
-            {c.tipo === 'select'
-              ? <select id={'f_' + c.k} value={v[c.k]} onChange={(e) => setV({ ...v, [c.k]: e.target.value })}>{c.ops!.map(([val, txt]) => <option key={val} value={val}>{txt}</option>)}</select>
-              : <input id={'f_' + c.k} required={c.req} placeholder={c.ph} value={v[c.k]} onChange={(e) => setV({ ...v, [c.k]: e.target.value })}
-                  {...(c.tipo === 'number' ? { type: 'number', inputMode: 'decimal' as const, step: 'any', min: 0 } : c.tipo === 'password' ? { type: 'password', autoComplete: 'new-password' } : {})} />}
-          </div>
-        ))}
-        <div className="fila" style={{ marginTop: 14 }}>
-          {onBorrar && <BotonConfirmar onConfirmar={async () => { await onBorrar(); onCerrar() }}>Eliminar</BotonConfirmar>}
-          <button className="pri" style={{ flex: 1 }} disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar'}</button>
-        </div>
-      </form>
-    </Modal>
+    <>
+      <div className="pestanas envolver">
+        {secciones.map(([k, t]) => <button key={k} className={sec === k ? 'activa' : ''} onClick={() => setSec(k)}>{t}</button>)}
+      </div>
+      {sec === 'cuenta' && <Cuenta />}
+      {sec === 'trabajadores' && <Trabajadores />}
+      {sec === 'actividades' && <Actividades />}
+      {sec === 'usuarios' && <Usuarios />}
+      {sec === 'obras' && <Obras />}
+      {sec === 'materiales' && <Materiales />}
+    </>
   )
 }
 
-export default function Ajustes() {
-  const { obra, obras, perfil, recargar } = useSesion()
+// ------------------------------------------------------------------ cuenta
+
+function Cuenta() {
+  const { perfil } = useSesion()
   const toast = useToast()
-  const esAdmin = perfil?.rol === 'admin'
-  const [trab, setTrab] = useState<Trabajador[]>([])
-  const [rubros, setRubros] = useState<Rubro[]>([])
-  const [usuarios, setUsuarios] = useState<Perfil[]>([])
-  const [modal, setModal] = useState<React.ReactNode>(null)
-  const cerrar = () => setModal(null)
-
-  const cargar = async () => {
-    try {
-      const cat = await api<{ trabajadores: Trabajador[]; rubros: Rubro[] }>('catalogos', { obra_id: obra?.id })
-      setTrab(cat.trabajadores.sort((a, b) => a.nombre.localeCompare(b.nombre)))
-      setRubros(cat.rubros.sort((a, b) => (a.codigo ?? '').localeCompare(b.codigo ?? '', undefined, { numeric: true })))
-      if (esAdmin) setUsuarios((await api<Perfil[]>('usuarios')).sort((a, b) => a.nombre.localeCompare(b.nombre)))
-    } catch (e) { toast((e as Error).message) }
+  const [actual, setActual] = useState('')
+  const [nueva, setNueva] = useState('')
+  async function cambiar(e: React.FormEvent) {
+    e.preventDefault()
+    try { await api('cambiarClave', { actual, nueva }); toast('Contraseña cambiada'); setActual(''); setNueva('') }
+    catch (err) { toast((err as Error).message) }
   }
-  useEffect(() => { cargar() }, [obra?.id, esAdmin])
-
-  const guardar = (accion: string, id: string | undefined, extra: Record<string, unknown> = {}) => async (v: Record<string, unknown>) => {
-    try { await api(accion, { fila: { ...v, ...extra, id } }) } catch (e) { toast((e as Error).message); return false }
-    toast('Guardado'); cargar(); if (accion === 'guardarObra' || accion === 'guardarUsuario') recargar(); return true
-  }
-
-  const editObra = (o?: Obra) => setModal(<FormModal titulo={o ? 'Editar obra' : 'Nueva obra'} onCerrar={cerrar} inicial={{ activa: 'si', ...o, ...(o ? { activa: o.activa ? 'si' : 'no' } : {}) }}
-    campos={[{ k: 'nombre', l: 'Nombre de la obra', req: true }, { k: 'ubicacion', l: 'Ubicación' }, { k: 'cliente', l: 'Cliente' }, { k: 'activa', l: 'Estado', tipo: 'select', ops: [['si', 'En ejecución'], ['no', 'Terminada / pausada']] }]}
-    onGuardar={(v) => guardar('guardarObra', o?.id)({ ...v, activa: v.activa !== 'no' })} />)
-
-  const editTrab = (t?: Trabajador) => setModal(<FormModal titulo={t ? 'Editar trabajador' : 'Nuevo trabajador'} onCerrar={cerrar} inicial={{ ...t, activo: t?.activo === false ? 'no' : 'si' }}
-    campos={[{ k: 'nombre', l: 'Nombre completo', req: true }, { k: 'cargo', l: 'Cargo', ph: 'Albañil, peón, fierrero, maestro…' }, { k: 'cedula', l: 'Cédula' }, { k: 'telefono', l: 'Teléfono' }, { k: 'activo', l: 'Estado', tipo: 'select', ops: [['si', 'Activo'], ['no', 'Inactivo']] }]}
-    onGuardar={(v) => guardar('guardarTrabajador', t?.id)({ ...v, activo: v.activo !== 'no' })} />)
-
-  const editRubro = (r?: Rubro) => setModal(<FormModal titulo={r ? 'Editar rubro' : 'Nuevo rubro'} onCerrar={cerrar} inicial={{ ...r }}
-    campos={[{ k: 'codigo', l: 'Código', ph: '3.2' }, { k: 'nombre', l: 'Descripción', req: true, ph: 'Mampostería de bloque e=15 cm' }, { k: 'unidad', l: 'Unidad', req: true, ph: 'm², m³, ml, kg, u' },
-      { k: 'cantidad_presupuestada', l: 'Cantidad presupuestada', tipo: 'number' }, { k: 'precio_unitario', l: 'Precio unitario (USD)', tipo: 'number' },
-      { k: 'rendimiento_referencia', l: 'Rendimiento de referencia por persona y jornada de 8 h', tipo: 'number' }]}
-    onGuardar={guardar('guardarRubro', r?.id, { obra_id: obra?.id })}
-    onBorrar={r ? async () => { await guardar('guardarRubro', r.id, { obra_id: obra?.id, activo: false })({ ...r }); } : undefined} />)
-
-  const obrasDe = (u: Perfil) => (u.obras ?? '').split(',').filter(Boolean)
-  async function cambiarUsuario(u: Perfil, cambios: Partial<Omit<Perfil, 'obras'>> & { obras?: string[]; clave?: string }) {
-    try { await api('guardarUsuario', { fila: { ...u, obras: obrasDe(u), ...cambios } }); toast('Usuario actualizado'); cargar() }
-    catch (e) { toast((e as Error).message) }
-  }
-  const asignar = (u: Perfil, obraId: string, si: boolean) =>
-    cambiarUsuario(u, { obras: si ? [...obrasDe(u), obraId] : obrasDe(u).filter((x) => x !== obraId) })
-  const editUsuario = (u?: Perfil) => setModal(<FormModal titulo={u ? 'Editar usuario' : 'Nuevo usuario'} onCerrar={cerrar} inicial={{ rol: 'residente', ...u }}
-    campos={[{ k: 'nombre', l: 'Nombre', req: true }, { k: 'usuario', l: 'Usuario para entrar', req: true, ph: 'bodega, residente1…' },
-      { k: 'rol', l: 'Rol', tipo: 'select', ops: [['residente', 'Residente'], ['bodeguero', 'Bodeguero'], ['admin', 'Administrador']] },
-      { k: 'clave', l: u ? 'Nueva contraseña (déjala vacía para no cambiarla)' : 'Contraseña', tipo: 'password', req: !u }]}
-    onGuardar={async (v) => {
-      try { await api('guardarUsuario', { fila: { ...u, ...v, obras: u ? obrasDe(u) : obra ? [obra.id] : [], activo: u?.activo ?? true } }) }
-      catch (e) { toast((e as Error).message); return false }
-      toast('Usuario guardado'); cargar(); return true
-    }} />)
-
   return (
     <>
-      {esAdmin && (
-        <>
-          <div className="fila entre"><h2>Obras</h2><button className="sm" onClick={() => editObra()}>+ Agregar</button></div>
-          <div className="card">
-            {obras.map((o) => <div key={o.id} className="fila entre" style={{ padding: '6px 0' }}><span><b>{o.nombre}</b> <span className="mute">{o.ubicacion}{!o.activa && ' · terminada'}</span></span><button className="sm" onClick={() => editObra(o)}>Editar</button></div>)}
-            {obras.length === 0 && <p className="vacio">Crea la primera obra.</p>}
-          </div>
-        </>
-      )}
-
-      {obra && (
-        <>
-          <div className="fila entre"><h2>Rubros de {obra.nombre}</h2><button className="sm" onClick={() => editRubro()}>+ Agregar</button></div>
-          <div className="card">
-            {rubros.filter((r) => r.activo).map((r) => (
-              <div key={r.id} className="fila entre" style={{ padding: '6px 0', borderTop: '1px solid var(--linea)' }}>
-                <div><b>{r.codigo ? r.codigo + ' · ' : ''}{r.nombre}</b><div className="mute">{r.unidad} · presup. {r.cantidad_presupuestada ? num(r.cantidad_presupuestada) : '—'} · ref. {r.rendimiento_referencia ? `${num(r.rendimiento_referencia)} ${r.unidad}/jornada` : '—'}</div></div>
-                <button className="sm" onClick={() => editRubro(r)}>Editar</button>
-              </div>
-            ))}
-            {rubros.length === 0 && <p className="vacio">Agrega los rubros del presupuesto que se están ejecutando.</p>}
-          </div>
-        </>
-      )}
-
-      <div className="fila entre"><h2>Trabajadores</h2><button className="sm" onClick={() => editTrab()}>+ Agregar</button></div>
       <div className="card">
-        {trab.map((t) => (
-          <div key={t.id} className="fila entre" style={{ padding: '6px 0', borderTop: '1px solid var(--linea)' }}>
-            <span><b>{t.nombre}</b> <span className="mute">{t.cargo}{!t.activo && ' · inactivo'}</span></span>
-            <button className="sm" onClick={() => editTrab(t)}>Editar</button>
-          </div>
-        ))}
-        {trab.length === 0 && <p className="vacio">Agrega al personal de obra.</p>}
+        <b>{perfil?.nombre}</b> <span className="mute">({perfil?.usuario})</span>
+        <div style={{ marginTop: 6 }}>{perfil?.permisos.map((p) => <span key={p} className="chip" style={{ margin: 2 }}>{PERMISOS.find((x) => x.k === p)?.t}</span>)}</div>
       </div>
-
-      {esAdmin && (
-        <>
-          <h2>Usuarios</h2>
-          <div className="card">
-            <div className="fila entre"><p className="mute" style={{ margin: 0 }}>Cada persona entra con su usuario y contraseña. Marca las obras que puede ver.</p><button className="sm" onClick={() => editUsuario()}>+ Agregar</button></div>
-            {usuarios.map((u) => (
-              <div key={u.id} style={{ padding: '10px 0', borderTop: '1px solid var(--linea)' }}>
-                <div className="fila entre envolver">
-                  <b>{u.nombre} <span className="mute">({u.usuario})</span></b>
-                  <div className="fila">
-                    <span className="chip">{u.rol}</span>
-                    <button className="sm" onClick={() => editUsuario(u)}>Editar</button>
-                    {u.id !== perfil?.id && <button className="sm" onClick={() => cambiarUsuario(u, { activo: !u.activo })}>{u.activo ? 'Desactivar' : 'Activar'}</button>}
-                  </div>
-                </div>
-                {u.rol !== 'admin' && (
-                  <div className="fila envolver" style={{ marginTop: 6 }}>
-                    {obras.map((o) => {
-                      const si = obrasDe(u).includes(o.id)
-                      return <label key={o.id} className="fila" style={{ margin: 0, fontWeight: 500 }}><input type="checkbox" checked={si} onChange={() => asignar(u, o.id, !si)} /> {o.nombre}</label>
-                    })}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-
-      <button style={{ marginTop: 18 }} onClick={salir}>Cerrar sesión</button>
-      {modal}
+      <form className="card" onSubmit={cambiar}>
+        <h3>Cambiar contraseña</h3>
+        <label htmlFor="ca">Contraseña actual</label>
+        <input id="ca" type="password" autoComplete="current-password" value={actual} onChange={(e) => setActual(e.target.value)} required />
+        <label htmlFor="cn">Contraseña nueva (mínimo 6)</label>
+        <input id="cn" type="password" autoComplete="new-password" minLength={6} value={nueva} onChange={(e) => setNueva(e.target.value)} required />
+        <button className="pri ancho" style={{ marginTop: 12 }}>Cambiar</button>
+      </form>
+      <button className="ancho" onClick={salir}>Cerrar sesión</button>
     </>
+  )
+}
+
+// ------------------------------------------------------------------ trabajadores y actividades
+
+function useCatalogos() {
+  const toast = useToast()
+  const [d, setD] = useState<{ trabajadores: Trabajador[]; actividades: Actividad[] } | null>(null)
+  const cargar = () => api<{ trabajadores: Trabajador[]; actividades: Actividad[] }>('catalogos').then(setD).catch((e) => toast((e as Error).message))
+  useEffect(() => { cargar() }, [])
+  return [d, cargar] as const
+}
+
+function Trabajadores() {
+  const toast = useToast()
+  const [d, cargar] = useCatalogos()
+  const [edit, setEdit] = useState<Partial<Trabajador> | null>(null)
+  const [verInactivos, setVer] = useState(false)
+  async function guardar(f: Partial<Trabajador>) {
+    try { await api('guardarTrabajador', { fila: f }); toast('Guardado'); setEdit(null); cargar() } catch (e) { toast((e as Error).message) }
+  }
+  if (!d) return <p className="vacio">Cargando…</p>
+  const lista = d.trabajadores.filter((t) => t.activo || verInactivos).sort((a, b) => a.nombre.localeCompare(b.nombre))
+  return (
+    <>
+      <div className="fila entre"><h2>Trabajadores ({d.trabajadores.filter((t) => t.activo).length})</h2><button className="sm pri" onClick={() => setEdit({ activo: true })}>+ Agregar</button></div>
+      <div className="card">
+        {lista.map((t) => (
+          <button key={t.id} className="resultado" onClick={() => setEdit(t)}>
+            <span><b>{t.nombre}</b> {!t.activo && <span className="chip rojo">ya no trabaja</span>}<span className="mute" style={{ display: 'block' }}>{t.cargo || 'Sin cargo'}</span></span><span className="mas">›</span>
+          </button>
+        ))}
+        <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={verInactivos} onChange={(e) => setVer(e.target.checked)} /> Mostrar los que ya no trabajan</label>
+      </div>
+      {edit && (
+        <Modal titulo={edit.id ? 'Trabajador' : 'Nuevo trabajador'} onCerrar={() => setEdit(null)}>
+          <form onSubmit={(e) => { e.preventDefault(); guardar(edit) }}>
+            <label htmlFor="tn">Nombre</label>
+            <input id="tn" value={edit.nombre ?? ''} onChange={(e) => setEdit({ ...edit, nombre: e.target.value })} required />
+            <label htmlFor="tc">Cargo (opcional)</label>
+            <input id="tc" value={edit.cargo ?? ''} onChange={(e) => setEdit({ ...edit, cargo: e.target.value })} placeholder="Albañil, ayudante, maestro…" />
+            <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={edit.activo !== false} onChange={(e) => setEdit({ ...edit, activo: e.target.checked })} /> Trabaja actualmente</label>
+            <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
+          </form>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function Actividades() {
+  const toast = useToast()
+  const [d, cargar] = useCatalogos()
+  const [edit, setEdit] = useState<Partial<Actividad> | null>(null)
+  async function guardar(f: Partial<Actividad>) {
+    try { await api('guardarActividad', { fila: f }); toast('Guardado'); setEdit(null); cargar() } catch (e) { toast((e as Error).message) }
+  }
+  if (!d) return <p className="vacio">Cargando…</p>
+  return (
+    <>
+      <div className="fila entre"><h2>Actividades</h2><button className="sm pri" onClick={() => setEdit({ activo: true, unidad: 'm2' })}>+ Agregar</button></div>
+      <p className="mute">Lo que se asigna cada mañana. La unidad es en la que se mide el avance de la tarde.</p>
+      <div className="card">
+        {[...d.actividades].sort((a, b) => Number(b.activo) - Number(a.activo) || a.nombre.localeCompare(b.nombre)).map((a) => (
+          <button key={a.id} className="resultado" onClick={() => setEdit(a)}>
+            <span><b>{a.nombre}</b> {!a.activo && <span className="chip rojo">oculta</span>}<span className="mute" style={{ display: 'block' }}>se mide en {a.unidad}</span></span><span className="mas">›</span>
+          </button>
+        ))}
+      </div>
+      {edit && (
+        <Modal titulo={edit.id ? 'Actividad' : 'Nueva actividad'} onCerrar={() => setEdit(null)}>
+          <form onSubmit={(e) => { e.preventDefault(); guardar(edit) }}>
+            <label htmlFor="an">Nombre</label>
+            <input id="an" value={edit.nombre ?? ''} onChange={(e) => setEdit({ ...edit, nombre: e.target.value })} required placeholder="Ej.: Picado de paredes" />
+            <label htmlFor="au">Se mide en</label>
+            <input id="au" list="unidades-act" value={edit.unidad ?? ''} onChange={(e) => setEdit({ ...edit, unidad: e.target.value })} required />
+            <datalist id="unidades-act">{['m2', 'm3', 'm', 'kg', 'pto', 'u', 'h'].map((u) => <option key={u} value={u} />)}</datalist>
+            <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={edit.activo !== false} onChange={(e) => setEdit({ ...edit, activo: e.target.checked })} /> Mostrar al asignar</label>
+            <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
+          </form>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+// ------------------------------------------------------------------ usuarios y accesos
+
+function Usuarios() {
+  const { perfil, obras, recargar } = useSesion()
+  const toast = useToast()
+  const [us, setUs] = useState<Usuario[] | null>(null)
+  const [edit, setEdit] = useState<{ id?: string; usuario: string; nombre: string; clave: string; permisos: Permiso[]; obras: string[]; activo: boolean } | null>(null)
+  const cargar = () => api<Usuario[]>('usuarios').then((u) => setUs(u.sort((a, b) => a.nombre.localeCompare(b.nombre)))).catch((e) => toast((e as Error).message))
+  useEffect(() => { cargar() }, [])
+  const lista = (s: string | null) => (s ?? '').split(',').filter(Boolean)
+
+  async function guardar(e: React.FormEvent) {
+    e.preventDefault()
+    if (!edit) return
+    if (!edit.permisos.length) return toast('Marca al menos un acceso')
+    try {
+      await api('guardarUsuario', { fila: { ...edit, clave: edit.clave || undefined } })
+      toast('Usuario guardado'); setEdit(null); cargar()
+      if (edit.id === perfil?.id) recargar()
+    } catch (err) { toast((err as Error).message) }
+  }
+  const marcar = (p: Permiso) => edit && setEdit({ ...edit, permisos: edit.permisos.includes(p) ? edit.permisos.filter((x) => x !== p) : [...edit.permisos, p] })
+  const marcarObra = (id: string) => edit && setEdit({ ...edit, obras: edit.obras.includes(id) ? edit.obras.filter((x) => x !== id) : [...edit.obras, id] })
+
+  if (!us) return <p className="vacio">Cargando…</p>
+  return (
+    <>
+      <div className="fila entre"><h2>Usuarios y accesos</h2>
+        <button className="sm pri" onClick={() => setEdit({ usuario: '', nombre: '', clave: '', permisos: [], obras: obras.filter((o) => o.activa).map((o) => o.id), activo: true })}>+ Agregar</button></div>
+      {us.map((u) => (
+        <button key={u.id} className="card tarjeta-boton" onClick={() => setEdit({ id: u.id, usuario: u.usuario, nombre: u.nombre, clave: '', permisos: lista(u.permisos) as Permiso[], obras: lista(u.obras), activo: u.activo })}>
+          <div className="fila entre"><b>{u.nombre}</b>{!u.activo && <span className="chip rojo">sin acceso</span>}</div>
+          <div className="mute">{u.usuario} · {lista(u.permisos).includes('admin') ? 'todas las obras' : lista(u.obras).map((id) => obras.find((o) => o.id === id)?.nombre).filter(Boolean).join(', ') || 'sin obras'}</div>
+          <div style={{ marginTop: 4 }}>{lista(u.permisos).map((p) => <span key={p} className="chip" style={{ margin: 2 }}>{PERMISOS.find((x) => x.k === p)?.t ?? p}</span>)}</div>
+        </button>
+      ))}
+      {edit && (
+        <Modal titulo={edit.id ? 'Editar usuario' : 'Nuevo usuario'} onCerrar={() => setEdit(null)}>
+          <form onSubmit={guardar}>
+            <label htmlFor="un">Nombre</label>
+            <input id="un" value={edit.nombre} onChange={(e) => setEdit({ ...edit, nombre: e.target.value })} required />
+            <label htmlFor="uu">Usuario para entrar</label>
+            <input id="uu" autoCapitalize="none" value={edit.usuario} onChange={(e) => setEdit({ ...edit, usuario: e.target.value.toLowerCase() })} required placeholder="ej.: bodega.casa7" />
+            <label htmlFor="uc">{edit.id ? 'Contraseña nueva (vacío = no cambia)' : 'Contraseña'}</label>
+            <input id="uc" type="text" autoComplete="off" value={edit.clave} onChange={(e) => setEdit({ ...edit, clave: e.target.value })} required={!edit.id} minLength={6} />
+
+            <label>Accesos</label>
+            <div className="fila envolver" style={{ marginBottom: 6 }}>
+              <span className="mute">Rápido:</span>
+              {Object.entries(PLANTILLAS).map(([n, ps]) => <button key={n} type="button" className="sm" onClick={() => setEdit({ ...edit, permisos: ps })}>{n}</button>)}
+            </div>
+            <div className="lista-check">
+              {PERMISOS.map((p) => (
+                <label key={p.k}>
+                  <input type="checkbox" checked={edit.permisos.includes(p.k)} onChange={() => marcar(p.k)} disabled={p.k !== 'admin' && edit.permisos.includes('admin')} />
+                  <span style={{ flex: 1 }}><b>{p.t}</b><span className="mute" style={{ display: 'block' }}>{p.d}</span></span>
+                </label>
+              ))}
+            </div>
+
+            {!edit.permisos.includes('admin') && (
+              <>
+                <label>Obras a las que entra</label>
+                <div className="lista-check">
+                  {obras.map((o) => <label key={o.id}><input type="checkbox" checked={edit.obras.includes(o.id)} onChange={() => marcarObra(o.id)} /><span>{o.nombre}</span></label>)}
+                </div>
+              </>
+            )}
+            <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={edit.activo} onChange={(e) => setEdit({ ...edit, activo: e.target.checked })} /> Puede entrar a la app</label>
+            <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
+          </form>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function Obras() {
+  const { obras, recargar } = useSesion()
+  const toast = useToast()
+  const [edit, setEdit] = useState<Partial<Obra> | null>(null)
+  async function guardar(e: React.FormEvent) {
+    e.preventDefault()
+    try { await api('guardarObra', { fila: edit }); toast('Obra guardada'); setEdit(null); recargar() } catch (err) { toast((err as Error).message) }
+  }
+  return (
+    <>
+      <div className="fila entre"><h2>Obras</h2><button className="sm pri" onClick={() => setEdit({ activa: true })}>+ Agregar</button></div>
+      <div className="card">
+        {obras.map((o) => (
+          <button key={o.id} className="resultado" onClick={() => setEdit(o)}>
+            <span><b>{o.nombre}</b> {!o.activa && <span className="chip rojo">terminada</span>}<span className="mute" style={{ display: 'block' }}>{o.ubicacion || '—'}</span></span><span className="mas">›</span>
+          </button>
+        ))}
+      </div>
+      {edit && (
+        <Modal titulo={edit.id ? 'Obra' : 'Nueva obra'} onCerrar={() => setEdit(null)}>
+          <form onSubmit={guardar}>
+            <label htmlFor="on">Nombre</label>
+            <input id="on" value={edit.nombre ?? ''} onChange={(e) => setEdit({ ...edit, nombre: e.target.value })} required />
+            <label htmlFor="ou">Ubicación (opcional)</label>
+            <input id="ou" value={edit.ubicacion ?? ''} onChange={(e) => setEdit({ ...edit, ubicacion: e.target.value })} />
+            <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={edit.activa !== false} onChange={(e) => setEdit({ ...edit, activa: e.target.checked })} /> En ejecución</label>
+            <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
+          </form>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+// ------------------------------------------------------------------ catálogo de materiales
+
+function Materiales() {
+  const toast = useToast()
+  const [mats, setMats] = useState<Material[] | null>(null)
+  const [q, setQ] = useState('')
+  const [filtro, setFiltro] = useState<'todos' | 'obra' | 'inactivos'>('obra')
+  const [edit, setEdit] = useState<Material | null>(null)
+  const cargar = () => api<Material[]>('materiales').then(setMats).catch((e) => toast((e as Error).message))
+  useEffect(() => { cargar() }, [])
+  const activos = useMemo(() => (mats ?? []).filter((m) => m.activo), [mats])
+  const idx = useMemo(() => indexar(activos), [activos])
+  const enObra = (m: Material) => Number(m.codigo.replace(/\D/g, '')) > 2000
+
+  if (!mats) return <p className="vacio">Cargando…</p>
+  const lista = q.trim().length >= 2 ? buscar(idx, q, 60)
+    : filtro === 'obra' ? activos.filter(enObra).sort((a, b) => b.codigo.localeCompare(a.codigo))
+      : filtro === 'inactivos' ? mats.filter((m) => !m.activo).slice(0, 200)
+        : [...activos].sort((a, b) => (a.categoria ?? '').localeCompare(b.categoria ?? '') || a.nombre.localeCompare(b.nombre)).slice(0, 200)
+  return (
+    <>
+      <h2>Materiales ({activos.length})</h2>
+      <p className="mute">Lista única de productos. Si el bodeguero creó uno que ya existía, ábrelo y usa “Es el mismo que…”.</p>
+      <div className="card">
+        <input type="search" placeholder="Buscar material…" value={q} onChange={(e) => setQ(e.target.value)} />
+        {q.trim().length < 2 && (
+          <div className="fila envolver" style={{ marginTop: 8 }}>
+            <button className={'sm' + (filtro === 'obra' ? ' pri' : '')} onClick={() => setFiltro('obra')}>Creados en obra ({activos.filter(enObra).length})</button>
+            <button className={'sm' + (filtro === 'todos' ? ' pri' : '')} onClick={() => setFiltro('todos')}>Todos</button>
+            <button className={'sm' + (filtro === 'inactivos' ? ' pri' : '')} onClick={() => setFiltro('inactivos')}>Desactivados</button>
+          </div>
+        )}
+        {lista.map((m) => (
+          <button key={m.id} className="resultado" onClick={() => setEdit(m)}>
+            {m.foto_id && <img src={urlFoto(m.foto_id, 120)!} alt="" />}
+            <span><b>{m.nombre}</b><span className="mute" style={{ display: 'block' }}>{m.codigo} · {m.unidad} · {m.categoria}</span></span><span className="mas">›</span>
+          </button>
+        ))}
+        {lista.length === 0 && <p className="mute">Nada por aquí.</p>}
+      </div>
+      {edit && <EditarMaterial m={edit} idx={idx} onCerrar={() => setEdit(null)} onListo={() => { setEdit(null); cargar() }} />}
+    </>
+  )
+}
+
+function EditarMaterial({ m, idx, onCerrar, onListo }: { m: Material; idx: ReturnType<typeof indexar>; onCerrar: () => void; onListo: () => void }) {
+  const toast = useToast()
+  const [f, setF] = useState({ nombre: m.nombre, unidad: m.unidad ?? 'u', categoria: m.categoria ?? '', sinonimos: m.sinonimos ?? '', activo: m.activo })
+  const [foto, setFoto] = useState<File | null>(null)
+  const [q, setQ] = useState('')
+  const parecidos = q.trim().length >= 2 ? buscar(idx, q, 8).filter((x) => x.id !== m.id) : []
+  async function guardar(e: React.FormEvent) {
+    e.preventDefault()
+    try {
+      const foto_id = foto ? await subirFoto(foto) : m.foto_id
+      await api('editarMaterial', { fila: { id: m.id, ...f, foto_id } }); toast('Guardado'); onListo()
+    } catch (err) { toast((err as Error).message) }
+  }
+  async function unir(a: Material) {
+    try { await api('unirMaterial', { de: m.id, a: a.id }); toast(`Unido a ${a.nombre}`); onListo() } catch (err) { toast((err as Error).message) }
+  }
+  return (
+    <Modal titulo={m.codigo} onCerrar={onCerrar}>
+      <form onSubmit={guardar}>
+        {m.foto_id && <img className="foto" style={{ width: 120, height: 120 }} src={urlFoto(m.foto_id, 300)!} alt="Foto de referencia" />}
+        <label htmlFor="mn">Nombre</label>
+        <input id="mn" value={f.nombre} onChange={(e) => setF({ ...f, nombre: e.target.value })} required />
+        <div className="grid2">
+          <div><label htmlFor="mu">Unidad</label><input id="mu" list="unidades-mat" value={f.unidad} onChange={(e) => setF({ ...f, unidad: e.target.value })} /></div>
+          <div><label htmlFor="mc">Categoría</label><input id="mc" value={f.categoria} onChange={(e) => setF({ ...f, categoria: e.target.value })} /></div>
+        </div>
+        <datalist id="unidades-mat">{UNIDADES.map((u) => <option key={u} value={u} />)}</datalist>
+        <label htmlFor="ms">Otros nombres (separados por “ | ”)</label>
+        <textarea id="ms" rows={2} value={f.sinonimos} onChange={(e) => setF({ ...f, sinonimos: e.target.value })} />
+        <label htmlFor="mf">Cambiar foto</label>
+        <input id="mf" type="file" accept="image/*" onChange={(e) => setFoto(e.target.files?.[0] ?? null)} />
+        <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={f.activo} onChange={(e) => setF({ ...f, activo: e.target.checked })} /> Se puede pedir</label>
+        <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
+      </form>
+      {m.activo && (
+        <div className="card ambar" style={{ marginTop: 14 }}>
+          <b>Es el mismo que…</b>
+          <p className="mute" style={{ margin: '2px 0 6px' }}>Este producto se desactiva, su nombre pasa como otro nombre del elegido y sus pedidos se mueven allá.</p>
+          <input type="search" placeholder="Buscar el producto correcto" value={q} onChange={(e) => setQ(e.target.value)} />
+          {parecidos.map((x) => (
+            <div key={x.id} className="fila entre" style={{ padding: '6px 0', borderTop: '1px solid var(--linea)' }}>
+              <span>{x.nombre}<span className="mute" style={{ display: 'block' }}>{x.codigo} · {x.unidad}</span></span>
+              <BotonConfirmar className="sm" onConfirmar={() => unir(x)}>Unir</BotonConfirmar>
+            </div>
+          ))}
+        </div>
+      )}
+    </Modal>
   )
 }

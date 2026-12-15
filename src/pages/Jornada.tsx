@@ -1,208 +1,193 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, subirFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import type { Cuadrilla, Jornada as TJornada, Rubro, Trabajador } from '../lib/tipos'
-import { fechaLarga, hoy, num, repartir } from '../lib/util'
+import type { Actividad, Grupo, Trabajador } from '../lib/tipos'
+import { esLaborable, fechaLarga, mayuscula, num, repartir, sumarDias } from '../lib/util'
 import { BotonConfirmar, Foto, Modal, useToast } from '../components/ui'
 
 export default function Jornada() {
-  const { obra, perfil } = useSesion()
+  const { obra, hoy, puede, horasJornada } = useSesion()
   const toast = useToast()
-  const [fecha, setFecha] = useState(hoy())
-  const [jornada, setJornada] = useState<TJornada | null>(null)
-  const [cuadrillas, setCuadrillas] = useState<Cuadrilla[]>([])
+  const [fecha, setFecha] = useState(hoy)
+  const [grupos, setGrupos] = useState<Grupo[] | null>(null)
   const [trab, setTrab] = useState<Trabajador[]>([])
-  const [rubros, setRubros] = useState<Rubro[]>([])
-  const [cargando, setCargando] = useState(true)
-  const [editando, setEditando] = useState<Cuadrilla | 'nueva' | null>(null)
+  const [acts, setActs] = useState<Actividad[]>([])
+  const [editando, setEditando] = useState<{ g: Grupo | null; pre?: string } | null>(null)
+  const [copiando, setCopiando] = useState(false)
 
+  useEffect(() => {
+    api<{ trabajadores: Trabajador[]; actividades: Actividad[] }>('catalogos').then((c) => {
+      setTrab(c.trabajadores.sort((a, b) => a.nombre.localeCompare(b.nombre)))
+      setActs(c.actividades.sort((a, b) => a.nombre.localeCompare(b.nombre)))
+    }).catch((e) => toast((e as Error).message))
+  }, [])
   const cargar = useCallback(async () => {
     if (!obra) return
-    setCargando(true)
-    try {
-      const [cat, dia] = await Promise.all([
-        api<{ trabajadores: Trabajador[]; rubros: Rubro[] }>('catalogos', { obra_id: obra.id }),
-        api<{ jornada: TJornada | null; cuadrillas: Cuadrilla[] }>('jornadaDia', { obra_id: obra.id, fecha }),
-      ])
-      setTrab(cat.trabajadores.sort((a, b) => a.nombre.localeCompare(b.nombre)))
-      setRubros(cat.rubros.sort((a, b) => (a.codigo ?? '').localeCompare(b.codigo ?? '', undefined, { numeric: true })))
-      setJornada(dia.jornada)
-      setCuadrillas(dia.cuadrillas)
-    } catch (e) { toast((e as Error).message) }
-    setCargando(false)
+    try { setGrupos((await api<{ grupos: Grupo[] }>('dia', { obra_id: obra.id, fecha })).grupos) }
+    catch (e) { toast((e as Error).message) }
   }, [obra?.id, fecha])
-  useEffect(() => { cargar() }, [cargar])
+  useEffect(() => { setGrupos(null); cargar() }, [cargar])
 
   const tById = useMemo(() => Object.fromEntries(trab.map((t) => [t.id, t])), [trab])
-  const rById = useMemo(() => Object.fromEntries(rubros.map((r) => [r.id, r])), [rubros])
-  const asignados = new Set(cuadrillas.flatMap((c) => c.miembros.map((m) => m.trabajador_id)))
+  const aById = useMemo(() => Object.fromEntries(acts.map((a) => [a.id, a])), [acts])
+  const asignados = new Set((grupos ?? []).flatMap((g) => g.personas.map((p) => p.trabajador_id)))
   const sinAsignar = trab.filter((t) => t.activo && !asignados.has(t.id))
-  const editable = jornada && (jornada.estado === 'abierta' || perfil?.rol === 'admin')
-  const pendientes = cuadrillas.filter((c) => c.avance == null).length
+  const editable = fecha === hoy || (fecha < hoy && puede('corregir'))
+  const sinAvance = (grupos ?? []).filter((g) => g.cantidad == null).length
 
-  async function abrir() {
+  async function repetir() {
     if (!obra) return
-    try { await api('abrirJornada', { obra_id: obra.id, fecha }); toast('Jornada abierta'); cargar() }
-    catch (e) { toast((e as Error).message) }
+    setCopiando(true)
+    try {
+      const r = await api<{ desde: string; grupos: number }>('repetirDia', { obra_id: obra.id, fecha })
+      toast(`Se copiaron ${r.grupos} grupo(s) del ${fechaLarga(r.desde)}`); cargar()
+    } catch (e) { toast((e as Error).message) }
+    setCopiando(false)
   }
-  async function cambiarEstado(estado: 'abierta' | 'cerrada') {
-    if (!jornada) return
-    try { await api('editarJornada', { id: jornada.id, estado }); toast(estado === 'cerrada' ? 'Jornada cerrada' : 'Jornada reabierta'); cargar() }
-    catch (e) { toast((e as Error).message) }
-  }
-  async function guardarObs(campo: 'clima' | 'observaciones', valor: string) {
-    if (!jornada || (jornada[campo] ?? '') === valor) return
-    try { await api('editarJornada', { id: jornada.id, [campo]: valor }); setJornada({ ...jornada, [campo]: valor }) }
-    catch (e) { toast((e as Error).message) }
-  }
-
-  if (!obra) return <div className="card">Crea una obra en Ajustes para empezar.</div>
 
   return (
     <>
-      <div className="fila entre envolver" style={{ marginTop: 4 }}>
-        <div>
-          <h1 style={{ textTransform: 'capitalize' }}>{fechaLarga(fecha)}</h1>
-          {jornada && <span className={'chip ' + (jornada.estado === 'abierta' ? 'ambar' : '')}>{jornada.estado === 'abierta' ? 'Jornada abierta' : 'Jornada cerrada'}</span>}
+      <div className="fila entre" style={{ marginTop: 4 }}>
+        <button className="sm" aria-label="Día anterior" onClick={() => setFecha(sumarDias(fecha, -1))}>◀</button>
+        <div style={{ textAlign: 'center', flex: 1 }}>
+          <h1 style={{ fontSize: 22 }}>{fecha === hoy ? 'Hoy, ' + fechaLarga(fecha) : mayuscula(fechaLarga(fecha))}</h1>
+          <input type="date" aria-label="Elegir fecha" value={fecha} max={hoy} onChange={(e) => e.target.value && setFecha(e.target.value)}
+            style={{ width: 'auto', minHeight: 34, padding: '2px 8px', fontSize: 14, marginTop: 4 }} />
         </div>
-        <input type="date" aria-label="Fecha" value={fecha} onChange={(e) => setFecha(e.target.value)} style={{ width: 'auto' }} />
+        <button className="sm" aria-label="Día siguiente" disabled={fecha >= hoy} onClick={() => setFecha(sumarDias(fecha, 1))}>▶</button>
       </div>
+      {!esLaborable(fecha) && <p className="chip ambar" style={{ marginTop: 8 }}>Fin de semana: no es día de jornada normal.</p>}
+      {!editable && <p className="mute" style={{ textAlign: 'center' }}>Solo lectura: para cambiar días pasados se necesita el permiso “Corregir días pasados”.</p>}
 
-      {cargando ? <p className="vacio">Cargando…</p> : !jornada ? (
-        <div className="card verde" style={{ marginTop: 14 }}>
-          <h3>Apertura de jornada</h3>
-          <p className="mute">En la mañana abre la jornada y arma las cuadrillas: quién trabaja con quién y en qué rubro.</p>
-          {rubros.length === 0 && <p className="chip ambar">Primero agrega los rubros de la obra en Ajustes.</p>}
-          <button className="pri ancho" onClick={abrir} disabled={rubros.length === 0}>Abrir jornada</button>
-        </div>
-      ) : (
+      {grupos === null ? <p className="vacio">Cargando…</p> : (
         <>
-          <div className="kpis" style={{ marginTop: 14 }}>
-            <div className="kpi"><b>{asignados.size}</b><span>personas en obra</span></div>
-            <div className="kpi"><b>{cuadrillas.length}</b><span>cuadrillas</span></div>
-            <div className="kpi"><b>{pendientes}</b><span>sin cierre</span></div>
+          <div className="kpis" style={{ marginTop: 12 }}>
+            <div className="kpi"><b>{asignados.size}</b><span>personas trabajando</span></div>
+            <div className="kpi"><b>{grupos.length}</b><span>grupos</span></div>
+            <div className={'kpi' + (sinAvance ? ' alerta' : '')}><b>{sinAvance}</b><span>sin avance</span></div>
           </div>
 
-          <div className="fila entre"><h2>Cuadrillas</h2>{editable && <button className="sm pri" onClick={() => setEditando('nueva')}>+ Nueva cuadrilla</button>}</div>
-          {cuadrillas.length === 0 && <div className="card vacio">Aún no hay cuadrillas. Crea la primera con “Nueva cuadrilla”.</div>}
-          {cuadrillas.map((c) => (
-            <TarjetaCuadrilla key={c.id} c={c} rubro={rById[c.rubro_id]} tById={tById} editable={!!editable}
-              onEditar={() => setEditando(c)} onGuardado={cargar} />
-          ))}
-
-          {sinAsignar.length > 0 && (
+          {grupos.length === 0 ? (
+            <div className="card verde">
+              <h3>En la mañana: ¿en qué trabaja cada uno?</h3>
+              <p className="mute">Arma un grupo por cada actividad: elige la actividad, dónde y quiénes. Cada persona entra con {horasJornada} horas (7:00 a 12:00 y 13:00 a 17:00).</p>
+              {editable && (
+                <div className="fila envolver">
+                  <button className="pri" style={{ flex: 1 }} onClick={() => setEditando({ g: null })}>+ Asignar grupo</button>
+                  <button style={{ flex: 1 }} disabled={copiando} onClick={repetir}>{copiando ? 'Copiando…' : 'Repetir el último día'}</button>
+                </div>
+              )}
+            </div>
+          ) : (
             <>
-              <h2>Sin asignar hoy ({sinAsignar.length})</h2>
-              <div className="card">{sinAsignar.map((t) => <span key={t.id} className="chip" style={{ margin: 3 }}>{t.nombre}</span>)}
-                <p className="mute">Si alguien faltó, déjalo sin asignar: el informe lo cuenta como ausente.</p></div>
+              <div className="fila entre"><h2>Grupos del día</h2>{editable && <button className="sm pri" onClick={() => setEditando({ g: null })}>+ Asignar grupo</button>}</div>
+              {sinAvance > 0 && editable && <p className="mute" style={{ marginTop: -4 }}>En la tarde toca “Anotar avance” en cada grupo.</p>}
+              {grupos.map((g) => (
+                <TarjetaGrupo key={g.id} g={g} act={aById[g.actividad_id]} tById={tById} editable={editable}
+                  onEditar={() => setEditando({ g })} onGuardado={cargar} />
+              ))}
             </>
           )}
 
-          <h2>Observaciones del día</h2>
-          <div className="card">
-            <label htmlFor="clima">Clima</label>
-            <input id="clima" defaultValue={jornada.clima ?? ''} disabled={!editable} onBlur={(e) => guardarObs('clima', e.target.value)} placeholder="Soleado, lluvia en la tarde…" />
-            <label htmlFor="obs">Novedades</label>
-            <textarea id="obs" rows={3} defaultValue={jornada.observaciones ?? ''} disabled={!editable} onBlur={(e) => guardarObs('observaciones', e.target.value)} placeholder="Falta de material, visitas, incidentes…" />
-          </div>
-
-          {jornada.estado === 'abierta' ? (
-            <div className="card verde">
-              <h3>Cierre de jornada</h3>
-              <p className="mute">{pendientes > 0 ? `Falta registrar el avance de ${pendientes} cuadrilla(s).` : 'Todas las cuadrillas tienen su avance. Ya puedes cerrar.'}</p>
-              <button className="pri ancho" disabled={pendientes > 0 || cuadrillas.length === 0} onClick={() => cambiarEstado('cerrada')}>Cerrar jornada</button>
-            </div>
-          ) : perfil?.rol === 'admin' && (
-            <BotonConfirmar className="" onConfirmar={() => cambiarEstado('abierta')}>Reabrir jornada</BotonConfirmar>
+          {sinAsignar.length > 0 && grupos.length > 0 && (
+            <>
+              <h2>Sin asignar ({sinAsignar.length})</h2>
+              <div className="card">
+                {sinAsignar.map((t) => editable
+                  ? <button key={t.id} className="chip boton" onClick={() => setEditando({ g: null, pre: t.id })}>+ {t.nombre}</button>
+                  : <span key={t.id} className="chip" style={{ margin: 3 }}>{t.nombre}</span>)}
+                <p className="mute">Quien no está en ningún grupo cuenta como que no trabajó ese día.</p>
+              </div>
+            </>
           )}
         </>
       )}
 
-      {editando && jornada && (
-        <FormCuadrilla jornadaId={jornada.id} c={editando === 'nueva' ? null : editando} rubros={rubros.filter((r) => r.activo)} trab={trab}
-          ocupados={asignados} onCerrar={() => setEditando(null)} onGuardado={() => { setEditando(null); cargar() }} />
+      {editando && obra && (
+        <FormGrupo obraId={obra.id} fecha={fecha} g={editando.g} pre={editando.pre} acts={acts.filter((a) => a.activo || a.id === editando.g?.actividad_id)}
+          trab={trab} ocupados={asignados} onCerrar={() => setEditando(null)} onGuardado={() => { setEditando(null); cargar() }} />
       )}
     </>
   )
 }
 
-function TarjetaCuadrilla({ c, rubro, tById, editable, onEditar, onGuardado }: {
-  c: Cuadrilla; rubro?: Rubro; tById: Record<string, Trabajador>; editable: boolean; onEditar: () => void; onGuardado: () => void
+function TarjetaGrupo({ g, act, tById, editable, onEditar, onGuardado }: {
+  g: Grupo; act?: Actividad; tById: Record<string, Trabajador>; editable: boolean; onEditar: () => void; onGuardado: () => void
 }) {
+  const { horasJornada } = useSesion()
   const toast = useToast()
-  const [avance, setAvance] = useState(c.avance?.toString() ?? '')
-  const [horas, setHoras] = useState<Record<string, string>>(Object.fromEntries(c.miembros.map((m) => [m.trabajador_id, String(m.horas)])))
-  const [manual, setManual] = useState<Record<string, string>>(Object.fromEntries(c.miembros.map((m) => [m.trabajador_id, m.avance_manual?.toString() ?? ''])))
-  const [verManual, setVerManual] = useState(c.miembros.some((m) => m.avance_manual != null))
-  const [nota, setNota] = useState(c.nota_cierre ?? '')
+  const [abierto, setAbierto] = useState(false)
+  const [cantidad, setCantidad] = useState(g.cantidad?.toString() ?? '')
+  const [horas, setHoras] = useState<Record<string, string>>({})
+  const [nota, setNota] = useState(g.nota ?? '')
   const [foto, setFoto] = useState<File | null>(null)
   const [guardando, setGuardando] = useState(false)
-  const [abierto, setAbierto] = useState(false)
+  const u = act?.unidad ?? ''
+  const reparto = repartir(g.cantidad, g.personas)
 
-  const miembros = c.miembros.map((m) => ({
-    trabajador_id: m.trabajador_id, horas: Number(horas[m.trabajador_id]) || 0,
-    avance_manual: verManual && manual[m.trabajador_id] !== '' ? Number(manual[m.trabajador_id]) : null,
-  }))
-  const reparto = repartir(Number(avance) || 0, miembros)
-  const u = rubro?.unidad ?? ''
-
+  function abrir() {
+    setCantidad(g.cantidad?.toString() ?? '')
+    setHoras(Object.fromEntries(g.personas.map((p) => [p.trabajador_id, String(p.horas)])))
+    setNota(g.nota ?? ''); setFoto(null); setAbierto(true)
+  }
   async function guardar() {
-    if (avance === '') return toast('Escribe el avance de la cuadrilla (puede ser 0)')
+    const c = cantidad.replace(',', '.')
+    if (c === '' || isNaN(Number(c)) || Number(c) < 0) return toast('Escribe la cantidad hecha (puede ser 0)')
     setGuardando(true)
     try {
-      const foto_id = foto ? await subirFoto(foto) : c.foto_id
-      await api('cierreCuadrilla', { id: c.id, avance: Number(avance), nota_cierre: nota || null, foto_id, miembros })
+      const foto_id = foto ? await subirFoto(foto) : g.foto_id
+      await api('avanceGrupo', { id: g.id, cantidad: Number(c), nota, foto_id, personas: g.personas.map((p) => ({ trabajador_id: p.trabajador_id, horas: Number(String(horas[p.trabajador_id]).replace(',', '.')) || 0 })) })
       toast('Avance guardado'); setAbierto(false); onGuardado()
     } catch (e) { toast((e as Error).message) }
     setGuardando(false)
   }
 
   return (
-    <div className={'card ' + (c.avance == null ? 'ambar' : 'verde')}>
+    <div className={'card ' + (g.cantidad == null ? 'ambar' : 'verde')}>
       <div className="fila entre" style={{ alignItems: 'flex-start' }}>
         <div>
-          <h3>{rubro ? `${rubro.codigo ? rubro.codigo + ' · ' : ''}${rubro.nombre}` : 'Rubro'}</h3>
-          <div className="mute">{[c.frente, c.actividad].filter(Boolean).join(' · ') || 'Sin frente indicado'}</div>
+          <h3>{act?.nombre ?? 'Actividad'}</h3>
+          <div className="mute">{g.lugar || 'Sin lugar indicado'}</div>
         </div>
-        {c.avance != null ? <span className="chip">{num(c.avance)} {u}</span> : <span className="chip ambar">sin cierre</span>}
+        {g.cantidad != null ? <span className="chip grande">{num(g.cantidad)} {u}</span> : <span className="chip ambar">sin avance</span>}
       </div>
-      <div style={{ margin: '8px 0' }}>
-        {c.miembros.map((m) => (
-          <div key={m.trabajador_id} className="fila entre" style={{ padding: '3px 0' }}>
-            <span>{tById[m.trabajador_id]?.nombre ?? '—'} <span className="mute">{tById[m.trabajador_id]?.cargo}</span></span>
-            <span className="mute">{num(m.horas, 1)} h{c.avance != null && <> · {num(reparto[m.trabajador_id])} {u}</>}</span>
-          </div>
-        ))}
-      </div>
-      {c.foto_id && <Foto id={c.foto_id} />}
-      {c.nota_cierre && <p className="mute">{c.nota_cierre}</p>}
+      {!abierto && (
+        <div style={{ margin: '8px 0' }}>
+          {g.personas.map((p) => (
+            <div key={p.trabajador_id} className="fila entre" style={{ padding: '3px 0' }}>
+              <span>{tById[p.trabajador_id]?.nombre ?? '—'}</span>
+              <span className="mute">{num(p.horas, 1)} h{g.cantidad != null && <> · {num(reparto[p.trabajador_id])} {u}</>}</span>
+            </div>
+          ))}
+          {g.foto_id && <Foto id={g.foto_id} />}
+          {g.nota && <p className="mute" style={{ margin: '4px 0 0' }}>{g.nota}</p>}
+        </div>
+      )}
 
       {editable && !abierto && (
         <div className="fila">
-          <button className="sm" onClick={onEditar}>Editar cuadrilla</button>
-          <button className="sm pri" onClick={() => setAbierto(true)}>{c.avance == null ? 'Registrar avance' : 'Corregir avance'}</button>
+          <button className="sm" onClick={onEditar}>Cambiar grupo</button>
+          <button className="sm pri" style={{ flex: 1 }} onClick={abrir}>{g.cantidad == null ? 'Anotar avance' : 'Corregir avance'}</button>
         </div>
       )}
 
       {abierto && (
         <div style={{ borderTop: '1px solid var(--linea)', marginTop: 8, paddingTop: 4 }}>
-          <label htmlFor={'av' + c.id}>Avance de la cuadrilla ({u})</label>
-          <input id={'av' + c.id} type="number" inputMode="decimal" step="any" min="0" value={avance} onChange={(e) => setAvance(e.target.value)} />
-          <div className="miembro" style={{ borderTop: 0 }}><b className="mute">Trabajador</b><b className="mute">Horas</b><b className="mute">{verManual ? 'Avance' : 'Le toca'}</b></div>
-          {c.miembros.map((m) => (
-            <div key={m.trabajador_id} className="miembro">
-              <span>{tById[m.trabajador_id]?.nombre}</span>
-              <input type="number" inputMode="decimal" step="0.5" min="0" max="24" aria-label="Horas" value={horas[m.trabajador_id]} onChange={(e) => setHoras({ ...horas, [m.trabajador_id]: e.target.value })} />
-              {verManual
-                ? <input type="number" inputMode="decimal" step="any" min="0" aria-label="Avance individual" placeholder={num(reparto[m.trabajador_id])} value={manual[m.trabajador_id]} onChange={(e) => setManual({ ...manual, [m.trabajador_id]: e.target.value })} />
-                : <span>{num(reparto[m.trabajador_id])} {u}</span>}
+          <label htmlFor={'c' + g.id}>Cantidad hecha hoy por el grupo ({u})</label>
+          <input id={'c' + g.id} type="number" inputMode="decimal" step="any" min="0" value={cantidad} onChange={(e) => setCantidad(e.target.value)} autoFocus />
+          <label>Horas de cada uno</label>
+          <p className="mute" style={{ margin: '-2px 0 4px' }}>Cambia solo si alguien trabajó menos o más de {horasJornada} h.</p>
+          {g.personas.map((p) => (
+            <div key={p.trabajador_id} className="fila entre" style={{ padding: '4px 0', borderTop: '1px solid var(--linea)' }}>
+              <span>{tById[p.trabajador_id]?.nombre}</span>
+              <input type="number" inputMode="decimal" step="0.5" min="0" max="16" aria-label={'Horas de ' + tById[p.trabajador_id]?.nombre}
+                value={horas[p.trabajador_id] ?? ''} onChange={(e) => setHoras({ ...horas, [p.trabajador_id]: e.target.value })} style={{ width: 90, minHeight: 40 }} />
             </div>
           ))}
-          <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={verManual} onChange={(e) => setVerManual(e.target.checked)} /> Ajustar el reparto a mano</label>
-          <label htmlFor={'n' + c.id}>Nota (opcional)</label>
-          <input id={'n' + c.id} value={nota} onChange={(e) => setNota(e.target.value)} />
-          <label htmlFor={'f' + c.id}>Foto del avance (opcional)</label>
-          <input id={'f' + c.id} type="file" accept="image/*" capture="environment" onChange={(e) => setFoto(e.target.files?.[0] ?? null)} />
+          <label htmlFor={'n' + g.id}>Nota (opcional)</label>
+          <input id={'n' + g.id} value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Faltó material, lluvia…" />
+          <label htmlFor={'f' + g.id}>Foto (opcional)</label>
+          <input id={'f' + g.id} type="file" accept="image/*" capture="environment" onChange={(e) => setFoto(e.target.files?.[0] ?? null)} />
           <div className="fila" style={{ marginTop: 12 }}>
             <button onClick={() => setAbierto(false)}>Cancelar</button>
             <button className="pri" style={{ flex: 1 }} onClick={guardar} disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar avance'}</button>
@@ -213,65 +198,57 @@ function TarjetaCuadrilla({ c, rubro, tById, editable, onEditar, onGuardado }: {
   )
 }
 
-function FormCuadrilla({ jornadaId, c, rubros, trab, ocupados, onCerrar, onGuardado }: {
-  jornadaId: string; c: Cuadrilla | null; rubros: Rubro[]; trab: Trabajador[]; ocupados: Set<string>; onCerrar: () => void; onGuardado: () => void
+function FormGrupo({ obraId, fecha, g, pre, acts, trab, ocupados, onCerrar, onGuardado }: {
+  obraId: string; fecha: string; g: Grupo | null; pre?: string; acts: Actividad[]; trab: Trabajador[]; ocupados: Set<string>; onCerrar: () => void; onGuardado: () => void
 }) {
   const toast = useToast()
-  const propios = new Set(c?.miembros.map((m) => m.trabajador_id) ?? [])
-  const [rubroId, setRubroId] = useState(c?.rubro_id ?? '')
-  const [frente, setFrente] = useState(c?.frente ?? '')
-  const [actividad, setActividad] = useState(c?.actividad ?? '')
-  const [sel, setSel] = useState<Set<string>>(new Set(propios))
+  const propios = new Set(g?.personas.map((p) => p.trabajador_id) ?? [])
+  const [actId, setActId] = useState(g?.actividad_id ?? '')
+  const [lugar, setLugar] = useState(g?.lugar ?? '')
+  const [sel, setSel] = useState<Set<string>>(new Set(g ? propios : pre ? [pre] : []))
   const [guardando, setGuardando] = useState(false)
-  const lista = trab.filter((t) => t.activo || propios.has(t.id))
-    .sort((a, b) => Number(ocupados.has(a.id) && !propios.has(a.id)) - Number(ocupados.has(b.id) && !propios.has(b.id)))
-
+  const otro = (id: string) => ocupados.has(id) && !propios.has(id)
+  const lista = trab.filter((t) => t.activo || propios.has(t.id)).sort((a, b) => Number(otro(a.id)) - Number(otro(b.id)))
   const toggle = (id: string) => { const s = new Set(sel); if (s.has(id)) s.delete(id); else s.add(id); setSel(s) }
 
   async function guardar() {
-    if (!rubroId) return toast('Elige el rubro')
+    if (!actId) return toast('Elige la actividad')
     if (sel.size === 0) return toast('Elige al menos un trabajador')
     setGuardando(true)
     try {
-      await api('guardarCuadrilla', { id: c?.id, jornada_id: jornadaId, rubro_id: rubroId, frente: frente || null, actividad: actividad || null, trabajadores: [...sel] })
-      toast('Cuadrilla guardada'); onGuardado()
+      await api('guardarGrupo', { id: g?.id, obra_id: obraId, fecha, actividad_id: actId, lugar, trabajadores: [...sel] })
+      toast('Grupo guardado'); onGuardado()
     } catch (e) { toast((e as Error).message) }
     setGuardando(false)
   }
-  async function borrar() {
-    if (!c) return
-    try { await api('borrarCuadrilla', { id: c.id }); toast('Cuadrilla eliminada'); onGuardado() }
+  async function quitar() {
+    if (!g) return
+    try { await api('borrarGrupo', { id: g.id }); toast('Grupo eliminado'); onGuardado() }
     catch (e) { toast((e as Error).message) }
   }
 
   return (
-    <Modal titulo={c ? 'Editar cuadrilla' : 'Nueva cuadrilla'} onCerrar={onCerrar}>
-      <label htmlFor="cr">Rubro</label>
-      <select id="cr" value={rubroId} onChange={(e) => setRubroId(e.target.value)}>
-        <option value="">Elegir rubro</option>
-        {rubros.map((r) => <option key={r.id} value={r.id}>{r.codigo ? r.codigo + ' · ' : ''}{r.nombre} ({r.unidad})</option>)}
+    <Modal titulo={g ? 'Cambiar grupo' : 'Asignar grupo'} onCerrar={onCerrar}>
+      <label htmlFor="ga">Actividad</label>
+      <select id="ga" value={actId} onChange={(e) => setActId(e.target.value)}>
+        <option value="">Elegir actividad</option>
+        {acts.map((a) => <option key={a.id} value={a.id}>{a.nombre} ({a.unidad})</option>)}
       </select>
-      <div className="grid2">
-        <div><label htmlFor="cf">Frente</label><input id="cf" value={frente} onChange={(e) => setFrente(e.target.value)} placeholder="Bloque A, 2.º piso" /></div>
-        <div><label htmlFor="ca">Actividad</label><input id="ca" value={actividad} onChange={(e) => setActividad(e.target.value)} placeholder="Paredes eje 3" /></div>
-      </div>
-      <label>Integrantes ({sel.size})</label>
+      <label htmlFor="gl">Dónde (opcional)</label>
+      <input id="gl" value={lugar} onChange={(e) => setLugar(e.target.value)} placeholder="Planta alta, fachada, eje 3…" />
+      <label>Quiénes ({sel.size})</label>
       <div className="lista-check">
-        {lista.map((t) => {
-          const otra = ocupados.has(t.id) && !propios.has(t.id)
-          return (
-            <label key={t.id}>
-              <input type="checkbox" checked={sel.has(t.id)} onChange={() => toggle(t.id)} />
-              <span style={{ flex: 1 }}>{t.nombre} <span className="mute">{t.cargo}</span></span>
-              {otra && <span className="chip ambar">en otra cuadrilla</span>}
-            </label>
-          )
-        })}
+        {lista.map((t) => (
+          <label key={t.id}>
+            <input type="checkbox" checked={sel.has(t.id)} onChange={() => toggle(t.id)} />
+            <span style={{ flex: 1 }}>{t.nombre} <span className="mute">{t.cargo}</span></span>
+            {otro(t.id) && <span className="chip ambar">en otro grupo</span>}
+          </label>
+        ))}
         {lista.length === 0 && <p className="mute">Agrega trabajadores en Ajustes.</p>}
       </div>
-      <p className="mute">Las horas son 8 por defecto; en el cierre puedes ajustarlas si alguien trabajó medio día o en dos cuadrillas.</p>
       <div className="fila" style={{ marginTop: 12 }}>
-        {c && <BotonConfirmar onConfirmar={borrar}>Eliminar</BotonConfirmar>}
+        {g && <BotonConfirmar onConfirmar={quitar}>Eliminar</BotonConfirmar>}
         <button className="pri" style={{ flex: 1 }} onClick={guardar} disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar'}</button>
       </div>
     </Modal>
