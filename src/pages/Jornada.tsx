@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { subirFoto, supabase } from '../lib/supabase'
+import { api, subirFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
 import type { Cuadrilla, Jornada as TJornada, Rubro, Trabajador } from '../lib/tipos'
 import { fechaLarga, hoy, num, repartir } from '../lib/util'
@@ -19,45 +19,41 @@ export default function Jornada() {
   const cargar = useCallback(async () => {
     if (!obra) return
     setCargando(true)
-    const [t, r, j] = await Promise.all([
-      supabase.from('trabajadores').select('*').order('nombre'),
-      supabase.from('rubros').select('*').eq('obra_id', obra.id).order('codigo'),
-      supabase.from('jornadas').select('*').eq('obra_id', obra.id).eq('fecha', fecha).maybeSingle(),
-    ])
-    setTrab(t.data ?? [])
-    setRubros(r.data ?? [])
-    setJornada(j.data)
-    if (j.data) {
-      const c = await supabase.from('cuadrillas').select('*, cuadrilla_miembros(*)').eq('jornada_id', j.data.id).order('creado_en')
-      setCuadrillas((c.data as Cuadrilla[]) ?? [])
-    } else setCuadrillas([])
+    try {
+      const [cat, dia] = await Promise.all([
+        api<{ trabajadores: Trabajador[]; rubros: Rubro[] }>('catalogos', { obra_id: obra.id }),
+        api<{ jornada: TJornada | null; cuadrillas: Cuadrilla[] }>('jornadaDia', { obra_id: obra.id, fecha }),
+      ])
+      setTrab(cat.trabajadores.sort((a, b) => a.nombre.localeCompare(b.nombre)))
+      setRubros(cat.rubros.sort((a, b) => (a.codigo ?? '').localeCompare(b.codigo ?? '', undefined, { numeric: true })))
+      setJornada(dia.jornada)
+      setCuadrillas(dia.cuadrillas)
+    } catch (e) { toast((e as Error).message) }
     setCargando(false)
   }, [obra?.id, fecha])
   useEffect(() => { cargar() }, [cargar])
 
   const tById = useMemo(() => Object.fromEntries(trab.map((t) => [t.id, t])), [trab])
   const rById = useMemo(() => Object.fromEntries(rubros.map((r) => [r.id, r])), [rubros])
-  const asignados = new Set(cuadrillas.flatMap((c) => c.cuadrilla_miembros.map((m) => m.trabajador_id)))
+  const asignados = new Set(cuadrillas.flatMap((c) => c.miembros.map((m) => m.trabajador_id)))
   const sinAsignar = trab.filter((t) => t.activo && !asignados.has(t.id))
   const editable = jornada && (jornada.estado === 'abierta' || perfil?.rol === 'admin')
   const pendientes = cuadrillas.filter((c) => c.avance == null).length
 
   async function abrir() {
     if (!obra) return
-    const { error } = await supabase.from('jornadas').insert({ obra_id: obra.id, fecha, abierta_por: perfil?.id })
-    if (error) return toast('No se pudo abrir la jornada')
-    toast('Jornada abierta'); cargar()
+    try { await api('abrirJornada', { obra_id: obra.id, fecha }); toast('Jornada abierta'); cargar() }
+    catch (e) { toast((e as Error).message) }
   }
   async function cambiarEstado(estado: 'abierta' | 'cerrada') {
     if (!jornada) return
-    const extra = estado === 'cerrada' ? { cerrada_por: perfil?.id, cerrada_en: new Date().toISOString() } : { cerrada_por: null, cerrada_en: null }
-    const { error } = await supabase.from('jornadas').update({ estado, ...extra }).eq('id', jornada.id)
-    if (error) return toast('No se pudo cambiar el estado')
-    toast(estado === 'cerrada' ? 'Jornada cerrada' : 'Jornada reabierta'); cargar()
+    try { await api('editarJornada', { id: jornada.id, estado }); toast(estado === 'cerrada' ? 'Jornada cerrada' : 'Jornada reabierta'); cargar() }
+    catch (e) { toast((e as Error).message) }
   }
   async function guardarObs(campo: 'clima' | 'observaciones', valor: string) {
     if (!jornada || (jornada[campo] ?? '') === valor) return
-    await supabase.from('jornadas').update({ [campo]: valor }).eq('id', jornada.id)
+    try { await api('editarJornada', { id: jornada.id, [campo]: valor }); setJornada({ ...jornada, [campo]: valor }) }
+    catch (e) { toast((e as Error).message) }
   }
 
   if (!obra) return <div className="card">Crea una obra en Ajustes para empezar.</div>
@@ -91,7 +87,7 @@ export default function Jornada() {
           {cuadrillas.length === 0 && <div className="card vacio">Aún no hay cuadrillas. Crea la primera con “Nueva cuadrilla”.</div>}
           {cuadrillas.map((c) => (
             <TarjetaCuadrilla key={c.id} c={c} rubro={rById[c.rubro_id]} tById={tById} editable={!!editable}
-              onEditar={() => setEditando(c)} onGuardado={cargar} obraId={obra.id} />
+              onEditar={() => setEditando(c)} onGuardado={cargar} />
           ))}
 
           {sinAsignar.length > 0 && (
@@ -130,20 +126,20 @@ export default function Jornada() {
   )
 }
 
-function TarjetaCuadrilla({ c, rubro, tById, editable, onEditar, onGuardado, obraId }: {
-  c: Cuadrilla; rubro?: Rubro; tById: Record<string, Trabajador>; editable: boolean; onEditar: () => void; onGuardado: () => void; obraId: string
+function TarjetaCuadrilla({ c, rubro, tById, editable, onEditar, onGuardado }: {
+  c: Cuadrilla; rubro?: Rubro; tById: Record<string, Trabajador>; editable: boolean; onEditar: () => void; onGuardado: () => void
 }) {
   const toast = useToast()
   const [avance, setAvance] = useState(c.avance?.toString() ?? '')
-  const [horas, setHoras] = useState<Record<string, string>>(Object.fromEntries(c.cuadrilla_miembros.map((m) => [m.trabajador_id, String(m.horas)])))
-  const [manual, setManual] = useState<Record<string, string>>(Object.fromEntries(c.cuadrilla_miembros.map((m) => [m.trabajador_id, m.avance_manual?.toString() ?? ''])))
-  const [verManual, setVerManual] = useState(c.cuadrilla_miembros.some((m) => m.avance_manual != null))
+  const [horas, setHoras] = useState<Record<string, string>>(Object.fromEntries(c.miembros.map((m) => [m.trabajador_id, String(m.horas)])))
+  const [manual, setManual] = useState<Record<string, string>>(Object.fromEntries(c.miembros.map((m) => [m.trabajador_id, m.avance_manual?.toString() ?? ''])))
+  const [verManual, setVerManual] = useState(c.miembros.some((m) => m.avance_manual != null))
   const [nota, setNota] = useState(c.nota_cierre ?? '')
   const [foto, setFoto] = useState<File | null>(null)
   const [guardando, setGuardando] = useState(false)
   const [abierto, setAbierto] = useState(false)
 
-  const miembros = c.cuadrilla_miembros.map((m) => ({
+  const miembros = c.miembros.map((m) => ({
     trabajador_id: m.trabajador_id, horas: Number(horas[m.trabajador_id]) || 0,
     avance_manual: verManual && manual[m.trabajador_id] !== '' ? Number(manual[m.trabajador_id]) : null,
   }))
@@ -154,16 +150,10 @@ function TarjetaCuadrilla({ c, rubro, tById, editable, onEditar, onGuardado, obr
     if (avance === '') return toast('Escribe el avance de la cuadrilla (puede ser 0)')
     setGuardando(true)
     try {
-      const foto_path = foto ? await subirFoto(foto, `${obraId}/cuadrillas`) : c.foto_path
-      const { error } = await supabase.from('cuadrillas').update({ avance: Number(avance), nota_cierre: nota || null, foto_path }).eq('id', c.id)
-      if (error) throw error
-      for (const m of miembros) {
-        const { error: e2 } = await supabase.from('cuadrilla_miembros').update({ horas: m.horas, avance_manual: m.avance_manual })
-          .eq('cuadrilla_id', c.id).eq('trabajador_id', m.trabajador_id)
-        if (e2) throw e2
-      }
+      const foto_id = foto ? await subirFoto(foto) : c.foto_id
+      await api('cierreCuadrilla', { id: c.id, avance: Number(avance), nota_cierre: nota || null, foto_id, miembros })
       toast('Avance guardado'); setAbierto(false); onGuardado()
-    } catch { toast('No se pudo guardar. Revisa la conexión.') }
+    } catch (e) { toast((e as Error).message) }
     setGuardando(false)
   }
 
@@ -177,14 +167,14 @@ function TarjetaCuadrilla({ c, rubro, tById, editable, onEditar, onGuardado, obr
         {c.avance != null ? <span className="chip">{num(c.avance)} {u}</span> : <span className="chip ambar">sin cierre</span>}
       </div>
       <div style={{ margin: '8px 0' }}>
-        {c.cuadrilla_miembros.map((m) => (
+        {c.miembros.map((m) => (
           <div key={m.trabajador_id} className="fila entre" style={{ padding: '3px 0' }}>
             <span>{tById[m.trabajador_id]?.nombre ?? '—'} <span className="mute">{tById[m.trabajador_id]?.cargo}</span></span>
             <span className="mute">{num(m.horas, 1)} h{c.avance != null && <> · {num(reparto[m.trabajador_id])} {u}</>}</span>
           </div>
         ))}
       </div>
-      {c.foto_path && <Foto path={c.foto_path} />}
+      {c.foto_id && <Foto id={c.foto_id} />}
       {c.nota_cierre && <p className="mute">{c.nota_cierre}</p>}
 
       {editable && !abierto && (
@@ -199,7 +189,7 @@ function TarjetaCuadrilla({ c, rubro, tById, editable, onEditar, onGuardado, obr
           <label htmlFor={'av' + c.id}>Avance de la cuadrilla ({u})</label>
           <input id={'av' + c.id} type="number" inputMode="decimal" step="any" min="0" value={avance} onChange={(e) => setAvance(e.target.value)} />
           <div className="miembro" style={{ borderTop: 0 }}><b className="mute">Trabajador</b><b className="mute">Horas</b><b className="mute">{verManual ? 'Avance' : 'Le toca'}</b></div>
-          {c.cuadrilla_miembros.map((m) => (
+          {c.miembros.map((m) => (
             <div key={m.trabajador_id} className="miembro">
               <span>{tById[m.trabajador_id]?.nombre}</span>
               <input type="number" inputMode="decimal" step="0.5" min="0" max="24" aria-label="Horas" value={horas[m.trabajador_id]} onChange={(e) => setHoras({ ...horas, [m.trabajador_id]: e.target.value })} />
@@ -227,7 +217,7 @@ function FormCuadrilla({ jornadaId, c, rubros, trab, ocupados, onCerrar, onGuard
   jornadaId: string; c: Cuadrilla | null; rubros: Rubro[]; trab: Trabajador[]; ocupados: Set<string>; onCerrar: () => void; onGuardado: () => void
 }) {
   const toast = useToast()
-  const propios = new Set(c?.cuadrilla_miembros.map((m) => m.trabajador_id) ?? [])
+  const propios = new Set(c?.miembros.map((m) => m.trabajador_id) ?? [])
   const [rubroId, setRubroId] = useState(c?.rubro_id ?? '')
   const [frente, setFrente] = useState(c?.frente ?? '')
   const [actividad, setActividad] = useState(c?.actividad ?? '')
@@ -243,28 +233,15 @@ function FormCuadrilla({ jornadaId, c, rubros, trab, ocupados, onCerrar, onGuard
     if (sel.size === 0) return toast('Elige al menos un trabajador')
     setGuardando(true)
     try {
-      let id = c?.id
-      if (id) {
-        const { error } = await supabase.from('cuadrillas').update({ rubro_id: rubroId, frente: frente || null, actividad: actividad || null }).eq('id', id)
-        if (error) throw error
-        const quitar = [...propios].filter((t) => !sel.has(t))
-        if (quitar.length) await supabase.from('cuadrilla_miembros').delete().eq('cuadrilla_id', id).in('trabajador_id', quitar)
-      } else {
-        const { data, error } = await supabase.from('cuadrillas').insert({ jornada_id: jornadaId, rubro_id: rubroId, frente: frente || null, actividad: actividad || null }).select('id').single()
-        if (error) throw error
-        id = data.id
-      }
-      const nuevos = [...sel].filter((t) => !propios.has(t)).map((t) => ({ cuadrilla_id: id, trabajador_id: t, horas: 8 }))
-      if (nuevos.length) { const { error } = await supabase.from('cuadrilla_miembros').insert(nuevos); if (error) throw error }
+      await api('guardarCuadrilla', { id: c?.id, jornada_id: jornadaId, rubro_id: rubroId, frente: frente || null, actividad: actividad || null, trabajadores: [...sel] })
       toast('Cuadrilla guardada'); onGuardado()
-    } catch { toast('No se pudo guardar la cuadrilla') }
+    } catch (e) { toast((e as Error).message) }
     setGuardando(false)
   }
   async function borrar() {
     if (!c) return
-    const { error } = await supabase.from('cuadrillas').delete().eq('id', c.id)
-    if (error) return toast('No se pudo eliminar')
-    toast('Cuadrilla eliminada'); onGuardado()
+    try { await api('borrarCuadrilla', { id: c.id }); toast('Cuadrilla eliminada'); onGuardado() }
+    catch (e) { toast((e as Error).message) }
   }
 
   return (

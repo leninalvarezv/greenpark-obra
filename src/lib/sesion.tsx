@@ -1,54 +1,43 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import type { Session } from '@supabase/supabase-js'
-import { supabase } from './supabase'
+import { alCambiarSesion, api, hayToken } from './api'
 import type { Obra, Perfil } from './tipos'
 
 interface Ctx {
-  session: Session | null
+  conectado: boolean
   perfil: Perfil | null
   obras: Obra[]
   obra: Obra | null
   elegirObra: (id: string) => void
-  recargarObras: () => Promise<void>
+  recargar: () => Promise<void>
   cargando: boolean
+  error: string
 }
 const SesionCtx = createContext<Ctx>(null as unknown as Ctx)
 export const useSesion = () => useContext(SesionCtx)
 
 export function SesionProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null)
+  const [conectado, setConectado] = useState(hayToken())
   const [perfil, setPerfil] = useState<Perfil | null>(null)
   const [obras, setObras] = useState<Obra[]>([])
   const [obraId, setObraId] = useState<string | null>(() => localStorage.getItem('obra'))
-  const [cargando, setCargando] = useState(true)
+  const [cargando, setCargando] = useState(false)
+  const [error, setError] = useState('')
 
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => { setSession(data.session); if (!data.session) setCargando(false) })
-    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s))
-    return () => data.subscription.unsubscribe()
-  }, [])
+  useEffect(() => alCambiarSesion(() => setConectado(hayToken())), [])
 
-  const recargarObras = async () => {
-    const { data } = await supabase.from('obras').select('*').order('nombre')
-    setObras(data ?? [])
+  const recargar = async () => {
+    setCargando(true); setError('')
+    try {
+      const d = await api<{ perfil: Perfil; obras: Obra[] }>('inicio')
+      setPerfil(d.perfil); setObras(d.obras)
+    } catch (e) { setError((e as Error).message) }
+    setCargando(false)
   }
-
-  useEffect(() => {
-    if (!session) { setPerfil(null); setObras([]); return }
-    setCargando(true)
-    Promise.all([
-      supabase.from('perfiles').select('*').eq('id', session.user.id).single().then(({ data }) => setPerfil(data)),
-      recargarObras(),
-    ]).finally(() => setCargando(false))
-  }, [session?.user.id])
+  useEffect(() => { if (conectado) recargar(); else { setPerfil(null); setObras([]) } }, [conectado])
 
   const activas = obras.filter((o) => o.activa)
   const obra = activas.find((o) => o.id === obraId) ?? activas[0] ?? null
   const elegirObra = (id: string) => { localStorage.setItem('obra', id); setObraId(id) }
 
-  return (
-    <SesionCtx.Provider value={{ session, perfil, obras, obra, elegirObra, recargarObras, cargando }}>
-      {children}
-    </SesionCtx.Provider>
-  )
+  return <SesionCtx.Provider value={{ conectado, perfil, obras, obra, elegirObra, recargar, cargando, error }}>{children}</SesionCtx.Provider>
 }

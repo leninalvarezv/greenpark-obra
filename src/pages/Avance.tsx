@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { supabase } from '../lib/supabase'
+import { api } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import type { Rubro } from '../lib/tipos'
+import type { Reporte, Rubro, Trabajador } from '../lib/tipos'
 import { csv, descargarTexto, hoy, num, pct, sumarDias } from '../lib/util'
 import { useToast } from '../components/ui'
 
-interface Fila { rubro_id: string; avance: number | null; jornadas: { fecha: string } }
+interface Fila { rubro_id: string; avance: number | null; fecha: string }
 
 export default function Avance() {
   const { obra } = useSesion()
@@ -20,15 +20,18 @@ export default function Avance() {
     if (!obra) return
     setCargando(true)
     Promise.all([
-      supabase.from('rubros').select('*').eq('obra_id', obra.id).order('codigo'),
-      supabase.from('cuadrillas').select('rubro_id, avance, jornadas!inner(fecha, obra_id)').eq('jornadas.obra_id', obra.id).not('avance', 'is', null),
-    ]).then(([r, c]) => { setRubros(r.data ?? []); setFilas((c.data as unknown as Fila[]) ?? []); setCargando(false) })
+      api<{ rubros: Rubro[]; trabajadores: Trabajador[] }>('catalogos', { obra_id: obra.id }),
+      api<Reporte>('reporte', { obra_id: obra.id }),
+    ]).then(([cat, rep]) => {
+      setRubros(cat.rubros.filter((r) => r.activo).sort((a, b) => (a.codigo ?? '').localeCompare(b.codigo ?? '', undefined, { numeric: true })))
+      setFilas(rep.cuadrillas.filter((c) => c.avance != null))
+    }).catch((e) => toast((e as Error).message)).finally(() => setCargando(false))
   }, [obra?.id])
 
   const datos = useMemo(() => rubros.map((r) => {
     const mis = filas.filter((f) => f.rubro_id === r.id)
-    const acu = mis.filter((f) => f.jornadas.fecha <= hasta).reduce((s, f) => s + Number(f.avance), 0)
-    const per = mis.filter((f) => f.jornadas.fecha >= desde && f.jornadas.fecha <= hasta).reduce((s, f) => s + Number(f.avance), 0)
+    const acu = mis.filter((f) => f.fecha <= hasta).reduce((s, f) => s + Number(f.avance), 0)
+    const per = mis.filter((f) => f.fecha >= desde && f.fecha <= hasta).reduce((s, f) => s + Number(f.avance), 0)
     const pres = Number(r.cantidad_presupuestada) || 0
     return { r, acu, per, pres, p: pres ? (acu / pres) * 100 : null }
   }), [rubros, filas, desde, hasta])

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { aCorreo, supabase } from '../lib/supabase'
+import { entrar as login } from '../lib/api'
 
 export default function Login() {
   const [usuario, setUsuario] = useState('')
@@ -10,9 +10,8 @@ export default function Login() {
   async function entrar(e: FormEvent) {
     e.preventDefault()
     setEnviando(true); setError('')
-    const { error } = await supabase.auth.signInWithPassword({ email: aCorreo(usuario), password: clave })
+    try { await login(usuario, clave) } catch (err) { setError((err as Error).message) }
     setEnviando(false)
-    if (error) setError('Usuario o contraseña incorrectos.')
   }
 
   return (
@@ -25,6 +24,7 @@ export default function Login() {
         <label htmlFor="c">Contraseña</label>
         <input id="c" type="password" autoComplete="current-password" value={clave} onChange={(e) => setClave(e.target.value)} required />
         {error && <p style={{ color: 'var(--rojo)' }}>{error}</p>}
+        <p className="mute">La primera vez que se entra con la hoja vacía, ese usuario queda como administrador.</p>
         <button className="pri ancho" style={{ marginTop: 16 }} disabled={enviando}>{enviando ? 'Entrando…' : 'Entrar'}</button>
       </form>
     </div>

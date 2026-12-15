@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { supabase } from '../lib/supabase'
+import { api, salir } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import type { Obra, Perfil, Rol, Rubro, Trabajador } from '../lib/tipos'
+import type { Obra, Perfil, Rubro, Trabajador } from '../lib/tipos'
 import { num } from '../lib/util'
 import { BotonConfirmar, Modal, useToast } from '../components/ui'
 
-type Campo = { k: string; l: string; tipo?: 'number' | 'select'; ops?: [string, string][]; req?: boolean; ph?: string }
+type Campo = { k: string; l: string; tipo?: 'number' | 'select' | 'password'; ops?: [string, string][]; req?: boolean; ph?: string }
 
 /** Formulario genérico en un modal: devuelve los valores tal cual (números como number o null). */
 function FormModal({ titulo, campos, inicial, onGuardar, onBorrar, onCerrar }: {
@@ -29,7 +29,7 @@ function FormModal({ titulo, campos, inicial, onGuardar, onBorrar, onCerrar }: {
             {c.tipo === 'select'
               ? <select id={'f_' + c.k} value={v[c.k]} onChange={(e) => setV({ ...v, [c.k]: e.target.value })}>{c.ops!.map(([val, txt]) => <option key={val} value={val}>{txt}</option>)}</select>
               : <input id={'f_' + c.k} required={c.req} placeholder={c.ph} value={v[c.k]} onChange={(e) => setV({ ...v, [c.k]: e.target.value })}
-                  {...(c.tipo === 'number' ? { type: 'number', inputMode: 'decimal' as const, step: 'any', min: 0 } : {})} />}
+                  {...(c.tipo === 'number' ? { type: 'number', inputMode: 'decimal' as const, step: 'any', min: 0 } : c.tipo === 'password' ? { type: 'password', autoComplete: 'new-password' } : {})} />}
           </div>
         ))}
         <div className="fila" style={{ marginTop: 14 }}>
@@ -42,60 +42,61 @@ function FormModal({ titulo, campos, inicial, onGuardar, onBorrar, onCerrar }: {
 }
 
 export default function Ajustes() {
-  const { obra, obras, perfil, recargarObras } = useSesion()
+  const { obra, obras, perfil, recargar } = useSesion()
   const toast = useToast()
   const esAdmin = perfil?.rol === 'admin'
   const [trab, setTrab] = useState<Trabajador[]>([])
   const [rubros, setRubros] = useState<Rubro[]>([])
   const [usuarios, setUsuarios] = useState<Perfil[]>([])
-  const [asig, setAsig] = useState<{ obra_id: string; usuario_id: string }[]>([])
   const [modal, setModal] = useState<React.ReactNode>(null)
   const cerrar = () => setModal(null)
 
   const cargar = async () => {
-    const [t, r] = await Promise.all([
-      supabase.from('trabajadores').select('*').order('nombre'),
-      obra ? supabase.from('rubros').select('*').eq('obra_id', obra.id).order('codigo') : Promise.resolve({ data: [] as Rubro[] }),
-    ])
-    setTrab(t.data ?? []); setRubros(r.data ?? [])
-    if (esAdmin) {
-      const [u, a] = await Promise.all([supabase.from('perfiles').select('*').order('nombre'), supabase.from('obra_usuarios').select('*')])
-      setUsuarios(u.data ?? []); setAsig(a.data ?? [])
-    }
+    try {
+      const cat = await api<{ trabajadores: Trabajador[]; rubros: Rubro[] }>('catalogos', { obra_id: obra?.id })
+      setTrab(cat.trabajadores.sort((a, b) => a.nombre.localeCompare(b.nombre)))
+      setRubros(cat.rubros.sort((a, b) => (a.codigo ?? '').localeCompare(b.codigo ?? '', undefined, { numeric: true })))
+      if (esAdmin) setUsuarios((await api<Perfil[]>('usuarios')).sort((a, b) => a.nombre.localeCompare(b.nombre)))
+    } catch (e) { toast((e as Error).message) }
   }
   useEffect(() => { cargar() }, [obra?.id, esAdmin])
 
-  const guardar = (tabla: string, id: string | undefined, extra: Record<string, unknown> = {}) => async (v: Record<string, unknown>) => {
-    const q = id ? supabase.from(tabla).update({ ...v, ...extra }).eq('id', id) : supabase.from(tabla).insert({ ...v, ...extra })
-    const { error } = await q
-    if (error) { toast('No se pudo guardar'); return false }
-    toast('Guardado'); cargar(); if (tabla === 'obras') recargarObras(); return true
+  const guardar = (accion: string, id: string | undefined, extra: Record<string, unknown> = {}) => async (v: Record<string, unknown>) => {
+    try { await api(accion, { fila: { ...v, ...extra, id } }) } catch (e) { toast((e as Error).message); return false }
+    toast('Guardado'); cargar(); if (accion === 'guardarObra' || accion === 'guardarUsuario') recargar(); return true
   }
 
   const editObra = (o?: Obra) => setModal(<FormModal titulo={o ? 'Editar obra' : 'Nueva obra'} onCerrar={cerrar} inicial={{ activa: 'si', ...o, ...(o ? { activa: o.activa ? 'si' : 'no' } : {}) }}
     campos={[{ k: 'nombre', l: 'Nombre de la obra', req: true }, { k: 'ubicacion', l: 'Ubicación' }, { k: 'cliente', l: 'Cliente' }, { k: 'activa', l: 'Estado', tipo: 'select', ops: [['si', 'En ejecución'], ['no', 'Terminada / pausada']] }]}
-    onGuardar={(v) => guardar('obras', o?.id)({ ...v, activa: v.activa !== 'no' })} />)
+    onGuardar={(v) => guardar('guardarObra', o?.id)({ ...v, activa: v.activa !== 'no' })} />)
 
   const editTrab = (t?: Trabajador) => setModal(<FormModal titulo={t ? 'Editar trabajador' : 'Nuevo trabajador'} onCerrar={cerrar} inicial={{ ...t, activo: t?.activo === false ? 'no' : 'si' }}
     campos={[{ k: 'nombre', l: 'Nombre completo', req: true }, { k: 'cargo', l: 'Cargo', ph: 'Albañil, peón, fierrero, maestro…' }, { k: 'cedula', l: 'Cédula' }, { k: 'telefono', l: 'Teléfono' }, { k: 'activo', l: 'Estado', tipo: 'select', ops: [['si', 'Activo'], ['no', 'Inactivo']] }]}
-    onGuardar={(v) => guardar('trabajadores', t?.id)({ ...v, activo: v.activo !== 'no' })} />)
+    onGuardar={(v) => guardar('guardarTrabajador', t?.id)({ ...v, activo: v.activo !== 'no' })} />)
 
   const editRubro = (r?: Rubro) => setModal(<FormModal titulo={r ? 'Editar rubro' : 'Nuevo rubro'} onCerrar={cerrar} inicial={{ ...r }}
     campos={[{ k: 'codigo', l: 'Código', ph: '3.2' }, { k: 'nombre', l: 'Descripción', req: true, ph: 'Mampostería de bloque e=15 cm' }, { k: 'unidad', l: 'Unidad', req: true, ph: 'm², m³, ml, kg, u' },
       { k: 'cantidad_presupuestada', l: 'Cantidad presupuestada', tipo: 'number' }, { k: 'precio_unitario', l: 'Precio unitario (USD)', tipo: 'number' },
       { k: 'rendimiento_referencia', l: 'Rendimiento de referencia por persona y jornada de 8 h', tipo: 'number' }]}
-    onGuardar={guardar('rubros', r?.id, { obra_id: obra?.id })}
-    onBorrar={r ? async () => { const { error } = await supabase.from('rubros').update({ activo: false }).eq('id', r.id); toast(error ? 'No se pudo' : 'Rubro desactivado'); cargar() } : undefined} />)
+    onGuardar={guardar('guardarRubro', r?.id, { obra_id: obra?.id })}
+    onBorrar={r ? async () => { await guardar('guardarRubro', r.id, { obra_id: obra?.id, activo: false })({ ...r }); } : undefined} />)
 
-  async function cambiarUsuario(u: Perfil, cambios: Partial<Perfil>) {
-    const { error } = await supabase.from('perfiles').update(cambios).eq('id', u.id)
-    toast(error ? 'No se pudo cambiar' : 'Usuario actualizado'); cargar()
+  const obrasDe = (u: Perfil) => (u.obras ?? '').split(',').filter(Boolean)
+  async function cambiarUsuario(u: Perfil, cambios: Partial<Omit<Perfil, 'obras'>> & { obras?: string[]; clave?: string }) {
+    try { await api('guardarUsuario', { fila: { ...u, obras: obrasDe(u), ...cambios } }); toast('Usuario actualizado'); cargar() }
+    catch (e) { toast((e as Error).message) }
   }
-  async function asignar(u: Perfil, obraId: string, si: boolean) {
-    const { error } = si ? await supabase.from('obra_usuarios').insert({ obra_id: obraId, usuario_id: u.id })
-      : await supabase.from('obra_usuarios').delete().eq('obra_id', obraId).eq('usuario_id', u.id)
-    if (error) toast('No se pudo cambiar la obra'); cargar()
-  }
+  const asignar = (u: Perfil, obraId: string, si: boolean) =>
+    cambiarUsuario(u, { obras: si ? [...obrasDe(u), obraId] : obrasDe(u).filter((x) => x !== obraId) })
+  const editUsuario = (u?: Perfil) => setModal(<FormModal titulo={u ? 'Editar usuario' : 'Nuevo usuario'} onCerrar={cerrar} inicial={{ rol: 'residente', ...u }}
+    campos={[{ k: 'nombre', l: 'Nombre', req: true }, { k: 'usuario', l: 'Usuario para entrar', req: true, ph: 'bodega, residente1…' },
+      { k: 'rol', l: 'Rol', tipo: 'select', ops: [['residente', 'Residente'], ['bodeguero', 'Bodeguero'], ['admin', 'Administrador']] },
+      { k: 'clave', l: u ? 'Nueva contraseña (déjala vacía para no cambiarla)' : 'Contraseña', tipo: 'password', req: !u }]}
+    onGuardar={async (v) => {
+      try { await api('guardarUsuario', { fila: { ...u, ...v, obras: u ? obrasDe(u) : obra ? [obra.id] : [], activo: u?.activo ?? true } }) }
+      catch (e) { toast((e as Error).message); return false }
+      toast('Usuario guardado'); cargar(); return true
+    }} />)
 
   return (
     <>
@@ -139,22 +140,21 @@ export default function Ajustes() {
         <>
           <h2>Usuarios</h2>
           <div className="card">
-            <p className="mute">Los usuarios se crean en Supabase (Authentication &gt; Add user) con el correo <b>usuario@greenpark.app</b>. Aquí defines su rol y sus obras.</p>
+            <div className="fila entre"><p className="mute" style={{ margin: 0 }}>Cada persona entra con su usuario y contraseña. Marca las obras que puede ver.</p><button className="sm" onClick={() => editUsuario()}>+ Agregar</button></div>
             {usuarios.map((u) => (
               <div key={u.id} style={{ padding: '10px 0', borderTop: '1px solid var(--linea)' }}>
                 <div className="fila entre envolver">
                   <b>{u.nombre} <span className="mute">({u.usuario})</span></b>
                   <div className="fila">
-                    <select aria-label="Rol" value={u.rol} disabled={u.id === perfil?.id} onChange={(e) => cambiarUsuario(u, { rol: e.target.value as Rol })} style={{ width: 'auto' }}>
-                      <option value="admin">Administrador</option><option value="residente">Residente</option><option value="bodeguero">Bodeguero</option>
-                    </select>
+                    <span className="chip">{u.rol}</span>
+                    <button className="sm" onClick={() => editUsuario(u)}>Editar</button>
                     {u.id !== perfil?.id && <button className="sm" onClick={() => cambiarUsuario(u, { activo: !u.activo })}>{u.activo ? 'Desactivar' : 'Activar'}</button>}
                   </div>
                 </div>
                 {u.rol !== 'admin' && (
                   <div className="fila envolver" style={{ marginTop: 6 }}>
                     {obras.map((o) => {
-                      const si = asig.some((a) => a.obra_id === o.id && a.usuario_id === u.id)
+                      const si = obrasDe(u).includes(o.id)
                       return <label key={o.id} className="fila" style={{ margin: 0, fontWeight: 500 }}><input type="checkbox" checked={si} onChange={() => asignar(u, o.id, !si)} /> {o.nombre}</label>
                     })}
                   </div>
@@ -165,7 +165,7 @@ export default function Ajustes() {
         </>
       )}
 
-      <button style={{ marginTop: 18 }} onClick={() => supabase.auth.signOut()}>Cerrar sesión</button>
+      <button style={{ marginTop: 18 }} onClick={salir}>Cerrar sesión</button>
       {modal}
     </>
   )

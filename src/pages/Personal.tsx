@@ -1,11 +1,27 @@
 import { useEffect, useMemo, useState } from 'react'
-import { supabase } from '../lib/supabase'
+import { api } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import type { AvanceIndividual, Rubro, Trabajador } from '../lib/tipos'
-import { csv, descargarTexto, hoy, num, pct, sumarDias } from '../lib/util'
+import type { Reporte, Rubro, Trabajador } from '../lib/tipos'
+import { csv, descargarTexto, hoy, num, pct, repartir, sumarDias } from '../lib/util'
+import { useToast } from '../components/ui'
+
+interface AvanceIndividual { fecha: string; cuadrilla_id: string; rubro_id: string; trabajador_id: string; horas: number; avance: number | null }
+
+/** Avance de cada persona: el de su cuadrilla repartido por horas (o el valor corregido a mano). */
+function individual(rep: Reporte): AvanceIndividual[] {
+  const out: AvanceIndividual[] = []
+  for (const c of rep.cuadrillas) {
+    const ms = rep.miembros.filter((m) => m.cuadrilla_id === c.id)
+    if (!ms.length) continue
+    const r = repartir(c.avance, ms)
+    ms.forEach((m) => out.push({ fecha: c.fecha, cuadrilla_id: c.id, rubro_id: c.rubro_id, trabajador_id: m.trabajador_id, horas: Number(m.horas) || 0, avance: c.avance == null ? null : r[m.trabajador_id] }))
+  }
+  return out
+}
 
 export default function Personal() {
   const { obra } = useSesion()
+  const toast = useToast()
   const [desde, setDesde] = useState(sumarDias(hoy(), -6))
   const [hasta, setHasta] = useState(hoy())
   const [filas, setFilas] = useState<AvanceIndividual[]>([])
@@ -19,13 +35,12 @@ export default function Personal() {
     if (!obra) return
     setCargando(true)
     Promise.all([
-      supabase.from('avance_individual').select('*').eq('obra_id', obra.id).gte('fecha', desde).lte('fecha', hasta),
-      supabase.from('trabajadores').select('*'),
-      supabase.from('rubros').select('*').eq('obra_id', obra.id),
-      supabase.from('jornadas').select('id', { count: 'exact', head: true }).eq('obra_id', obra.id).gte('fecha', desde).lte('fecha', hasta),
-    ]).then(([a, t, r, j]) => {
-      setFilas(a.data ?? []); setTrab(t.data ?? []); setRubros(r.data ?? []); setDiasObra(j.count ?? 0); setCargando(false)
-    })
+      api<Reporte>('reporte', { obra_id: obra.id, desde, hasta }),
+      api<{ trabajadores: Trabajador[]; rubros: Rubro[] }>('catalogos', { obra_id: obra.id }),
+    ]).then(([rep, cat]) => {
+      setFilas(individual({ ...rep, cuadrillas: rep.cuadrillas.filter((c) => c.fecha >= desde) }))
+      setTrab(cat.trabajadores); setRubros(cat.rubros); setDiasObra(rep.jornadas.length)
+    }).catch((e) => toast((e as Error).message)).finally(() => setCargando(false))
   }, [obra?.id, desde, hasta])
 
   const tById = useMemo(() => Object.fromEntries(trab.map((t) => [t.id, t])), [trab])

@@ -1,5 +1,5 @@
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
-import { configurado, supabase } from './lib/supabase'
+import { configurado, salir } from './lib/api'
 import { useSesion } from './lib/sesion'
 import Login from './pages/Login'
 import Jornada from './pages/Jornada'
@@ -17,14 +17,14 @@ const I = {
 }
 
 export default function App() {
-  const { session, perfil, obras, obra, elegirObra, cargando } = useSesion()
+  const { conectado, perfil, obras, obra, elegirObra, cargando, error, recargar } = useSesion()
 
   if (!configurado) return (
-    <main><div className="card"><h2>Falta configurar Supabase</h2><p>Crea el archivo <code>.env.local</code> con <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code>. Los pasos están en el README.</p></div></main>
+    <main><div className="card"><h2>Falta conectar la hoja de Google</h2><p>Falta la dirección del Apps Script en <code>src/config.ts</code>. Los pasos están en el README.</p></div></main>
   )
-  if (!session) return <Login />
+  if (!conectado) return <Login />
+  if (!perfil && error) return <main><div className="card"><p>{error}</p><div className="fila"><button className="pri" onClick={recargar}>Reintentar</button><button onClick={salir}>Salir</button></div></div></main>
   if (cargando || !perfil) return <main><p className="vacio">Cargando…</p></main>
-  if (!perfil.activo) return <main><div className="card">Tu usuario está desactivado. Habla con el administrador. <button onClick={() => supabase.auth.signOut()}>Salir</button></div></main>
 
   const obraEquipo = perfil.rol !== 'bodeguero'
   const tabs = [

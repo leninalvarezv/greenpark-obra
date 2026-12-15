@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { urlFoto } from '../lib/supabase'
+import { urlFoto } from '../lib/api'
 
 const ToastCtx = createContext<(t: string) => void>(() => {})
 export const useToast = () => useContext(ToastCtx)
@@ -25,10 +25,9 @@ export function Modal({ titulo, onCerrar, children }: { titulo: string; onCerrar
   )
 }
 
-export function Foto({ path }: { path: string | null }) {
-  const [url, setUrl] = useState<string | null>(null)
-  useEffect(() => { urlFoto(path).then(setUrl) }, [path])
-  return url ? <a href={url} target="_blank" rel="noreferrer"><img className="foto" src={url} alt="Foto de avance" /></a> : null
+export function Foto({ id }: { id: string | null }) {
+  const url = urlFoto(id)
+  return url ? <a href={urlFoto(id, 1600)!} target="_blank" rel="noreferrer"><img className="foto" src={url} alt="Foto de avance" /></a> : null
 }
 
 /** Botón que pide confirmación con un segundo toque (sin diálogos del navegador). */

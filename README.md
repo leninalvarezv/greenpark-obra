@@ -7,47 +7,61 @@ App web para el celular (se instala como app desde el navegador) para:
 - **Rendimiento del personal:** el avance de cada cuadrilla se reparte por las horas de cada integrante; rendimiento por persona y por cuadrilla contra el rendimiento de referencia del rubro.
 - **Bodega** (siguiente entrega): requerimientos de materiales desde un catálogo único, con PDF para cotizar.
 
-Tecnología: React + Vite + TypeScript en el navegador, y [Supabase](https://supabase.com) para usuarios, base de datos y fotos.
+## Cómo está armada
+
+```
+Celular (GitHub Pages)  ──POST JSON──►  Google Apps Script (Web App)  ──►  Google Sheets (datos)
+                                                                     └──►  Google Drive (fotos)
+```
+
+- `src/`: la app (React + Vite + TypeScript). Se publica sola en GitHub Pages con cada cambio en `main`.
+- `apps-script/`: el backend. Vive dentro de la hoja de cálculo; valida usuario, rol y obra en cada pedido.
+- Cada pestaña de la hoja es una tabla (Usuarios, Obras, Trabajadores, Rubros, Jornadas, Cuadrillas, Miembros, Materiales, Requerimientos…). **No cambies los encabezados ni el orden de las columnas.**
 
 ## Roles
 
 | Rol | Qué puede hacer |
 |---|---|
-| Administrador | Todo: obras, usuarios, reabrir jornadas cerradas, aprobar materiales nuevos. |
+| Administrador | Todo: obras, usuarios, reabrir jornadas cerradas. |
 | Residente | Jornadas, cuadrillas, avance, personal y rubros de sus obras. |
 | Bodeguero | Solo el módulo de bodega de sus obras. |
 
-El primer usuario que se crea queda como administrador.
+## Instalación (una sola vez, unos 15 minutos)
 
-## Puesta en marcha
+### 1. La hoja y el backend
 
-### 1. Supabase (base de datos y usuarios)
+1. Crea una hoja nueva en [sheets.new](https://sheets.new) y llámala **Greenpark obra - datos**.
+2. Menú **Extensiones > Apps Script**.
+3. Borra lo que aparece en `Código.gs` y pega todo el contenido de [`apps-script/Codigo.gs`](apps-script/Codigo.gs).
+4. En el engranaje **Configuración del proyecto**, marca **Mostrar el archivo de manifiesto "appsscript.json"**. Vuelve al editor, abre `appsscript.json` y reemplázalo con [`apps-script/appsscript.json`](apps-script/appsscript.json).
+5. Guarda. Arriba elige la función **instalar** y dale a **Ejecutar**. Acepta los permisos (Google avisa "app no verificada": **Configuración avanzada > Ir a…**). Se crean las pestañas y la carpeta de fotos.
+6. **Implementar > Nueva implementación > tipo Aplicación web**. Ejecutar como: **Yo**. Quién tiene acceso: **Cualquier usuario**. Implementar y copia la **URL de la aplicación web** (termina en `/exec`).
+7. Pega esa URL en [`src/config.ts`](src/config.ts) (o pásasela a Claude para que la ponga).
 
-1. Crea una cuenta gratis en [supabase.com](https://supabase.com) y un proyecto nuevo (región: la más cercana, por ejemplo São Paulo).
-2. Entra a **SQL Editor**, pega todo el contenido de [`supabase/migrations/0001_inicial.sql`](supabase/migrations/0001_inicial.sql) y dale a **Run**.
-3. En **Authentication > Sign In / Providers > Email**, desactiva **Confirm email** (los usuarios no tienen correo real).
-4. En **Authentication > Users > Add user > Create new user** crea tu usuario primero, con correo `tu-usuario@greenpark.app` y una contraseña. Ese queda como administrador. Luego crea los demás (por ejemplo `bodega@greenpark.app`, `residente1@greenpark.app`). En la app cada uno entra solo con la parte antes de la @.
-5. En **Project Settings > API** copia el **Project URL** y la **anon public key**.
+> Cuando cambie `Codigo.gs`: pega el código nuevo y usa **Implementar > Gestionar implementaciones > editar (lápiz) > Versión: nueva**. Así la URL no cambia.
 
-### 2. Publicar la app (Vercel, gratis)
+### 2. GitHub Pages
 
-1. Entra a [vercel.com](https://vercel.com) con tu cuenta de GitHub y elige **Add New > Project > greenpark-obra**.
-2. En **Environment Variables** agrega `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` con los valores del paso anterior.
-3. Dale a **Deploy**. Te queda un enlace tipo `greenpark-obra.vercel.app`.
-4. En el celular abre el enlace y elige **Agregar a la pantalla de inicio**.
+1. En el repositorio: **Settings > Pages > Build and deployment > Source: GitHub Actions**.
+2. Cada vez que se une un cambio a `main`, la app se publica en `https://leninalvarezv.github.io/greenpark-obra/`.
+3. En el celular abre ese enlace y elige **Agregar a la pantalla de inicio**.
 
-### 3. Primeros datos
+> En el plan gratis de GitHub, Pages solo funciona si el repositorio es público. El código no tiene claves ni datos: todo queda en tu hoja de Google, protegido por usuario y contraseña.
 
-En **Ajustes**: crea la obra, carga los rubros (con cantidad presupuestada y rendimiento de referencia), los trabajadores y asigna a cada usuario su rol y sus obras.
+### 3. Primer uso
+
+1. Entra con el usuario y contraseña que quieras: **la primera persona que entra con la hoja vacía queda como administrador**.
+2. En **Ajustes**: crea la obra, los rubros (con cantidad presupuestada y rendimiento de referencia), los trabajadores y los usuarios (residentes, bodeguero) con sus obras.
 
 ## Desarrollo local
 
 ```bash
-cp .env.example .env.local   # pon tu URL y anon key
 npm install
 npm run dev
 ```
 
-## Base de datos
+## Límites conocidos de usar Google Sheets
 
-Todo el esquema está en `supabase/migrations/`. Las reglas de acceso por rol se aplican en la base de datos (Row Level Security), no solo en la pantalla. La tabla `movimientos_inventario` ya existe para cuando se quiera llevar stock (entradas y salidas).
+- Cada acción tarda 1 a 3 segundos (es lo que demora Apps Script).
+- Aguanta bien unas pocas personas a la vez y decenas de miles de filas. Para muchas obras en paralelo conviene pasar a una base de datos (Supabase/PostgreSQL); el código de la app está separado en `src/lib/api.ts` para facilitar ese cambio.
+- Las fotos se guardan en Drive con enlace de solo lectura para que la app pueda mostrarlas.
