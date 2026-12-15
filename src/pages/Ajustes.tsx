@@ -81,7 +81,7 @@ function Trabajadores() {
     try { await api('guardarTrabajador', { fila: f }); toast('Guardado'); setEdit(null); cargar() } catch (e) { toast((e as Error).message) }
   }
   if (!d) return <p className="vacio">Cargando…</p>
-  const lista = d.trabajadores.filter((t) => t.activo || verInactivos).sort((a, b) => a.nombre.localeCompare(b.nombre))
+  const lista = d.trabajadores.filter((t) => t.activo || verInactivos).sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? ''))
   return (
     <>
       <div className="fila entre"><h2>Trabajadores ({d.trabajadores.filter((t) => t.activo).length})</h2><button className="sm pri" onClick={() => setEdit({ activo: true })}>+ Agregar</button></div>
@@ -122,7 +122,7 @@ function Actividades() {
       <div className="fila entre"><h2>Actividades</h2><button className="sm pri" onClick={() => setEdit({ activo: true, unidad: 'm2' })}>+ Agregar</button></div>
       <p className="mute">Lo que se asigna cada mañana. La unidad es en la que se mide el avance de la tarde.</p>
       <div className="card">
-        {[...d.actividades].sort((a, b) => Number(b.activo) - Number(a.activo) || a.nombre.localeCompare(b.nombre)).map((a) => (
+        {[...d.actividades].sort((a, b) => Number(b.activo) - Number(a.activo) || (a.nombre ?? '').localeCompare(b.nombre ?? '')).map((a) => (
           <button key={a.id} className="resultado" onClick={() => setEdit(a)}>
             <span><b>{a.nombre}</b> {!a.activo && <span className="chip rojo">oculta</span>}<span className="mute" style={{ display: 'block' }}>se mide en {a.unidad}</span></span><span className="mas">›</span>
           </button>
@@ -152,7 +152,7 @@ function Usuarios() {
   const toast = useToast()
   const [us, setUs] = useState<Usuario[] | null>(null)
   const [edit, setEdit] = useState<{ id?: string; usuario: string; nombre: string; clave: string; permisos: Permiso[]; obras: string[]; activo: boolean } | null>(null)
-  const cargar = () => api<Usuario[]>('usuarios').then((u) => setUs(u.sort((a, b) => a.nombre.localeCompare(b.nombre)))).catch((e) => toast((e as Error).message))
+  const cargar = () => api<Usuario[]>('usuarios').then((u) => setUs(u.sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? '')))).catch((e) => toast((e as Error).message))
   useEffect(() => { cargar() }, [])
   const lista = (s: string | null) => (s ?? '').split(',').filter(Boolean)
 
@@ -272,9 +272,9 @@ function Materiales() {
 
   if (!mats) return <p className="vacio">Cargando…</p>
   const lista = q.trim().length >= 2 ? buscar(idx, q, 60)
-    : filtro === 'obra' ? activos.filter(enObra).sort((a, b) => b.codigo.localeCompare(a.codigo))
+    : filtro === 'obra' ? activos.filter(enObra).sort((a, b) => (b.codigo ?? '').localeCompare(a.codigo ?? ''))
       : filtro === 'inactivos' ? mats.filter((m) => !m.activo).slice(0, 200)
-        : [...activos].sort((a, b) => (a.categoria ?? '').localeCompare(b.categoria ?? '') || a.nombre.localeCompare(b.nombre)).slice(0, 200)
+        : [...activos].sort((a, b) => (a.categoria ?? '').localeCompare(b.categoria ?? '') || (a.nombre ?? '').localeCompare(b.nombre ?? '')).slice(0, 200)
   return (
     <>
       <h2>Materiales ({activos.length})</h2>

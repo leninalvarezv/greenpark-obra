@@ -21,7 +21,7 @@ cargar('Materiales', ['id', 'codigo', 'nombre', 'categoria', 'unidad', 'sinonimo
 
 // --- migración
 const tok = llamar('login', { usuario: 'lenin', clave: 'clave123' }).token
-assert.equal(props.INSTALADO, '2')
+assert.equal(props.INSTALADO, '3')
 assert.ok(!hojas.has('Rubros'), 'Rubros borrada')
 for (const t of ['Jornadas', 'Cuadrillas', 'Miembros', 'Movimientos', 'Requerimientos', 'RequerimientoItems']) assert.ok(!hojas.has(t), t + ' borrada')
 const ini = llamar('inicio', {}, tok)

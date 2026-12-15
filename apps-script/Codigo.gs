@@ -8,7 +8,7 @@
  * el script ordena las pestañas (migración) según VERSION.
  */
 
-const VERSION = 2
+const VERSION = 3
 // Hoja de cálculo que sirve de base de datos. La primera vez el script la crea en la cuenta
 // que lo publica y guarda su id en las propiedades del script (ID_HOJA).
 let LIBRO_CACHE = null
@@ -160,11 +160,14 @@ function leer(nombre) {
   const n = h.getLastRow()
   if (n < 2) return []
   const cab = TABLAS[nombre]
-  return h.getRange(2, 1, n - 1, cab.length).getValues().map(function (fila, i) {
+  const out = []
+  h.getRange(2, 1, n - 1, cab.length).getValues().forEach(function (fila, i) {
+    if (fila[0] === '' || fila[0] === null) return // fila vacía o sin id: se ignora
     const o = { _fila: i + 2 }
     cab.forEach(function (c, j) { o[c] = desdeCelda(c, fila[j]) })
-    return o
+    out.push(o)
   })
+  return out
 }
 
 function desdeCelda(c, v) {
