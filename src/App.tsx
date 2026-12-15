@@ -15,7 +15,7 @@ const I = {
 }
 
 export default function App() {
-  const { conectado, perfil, obras, obra, elegirObra, cargando, error, recargar, puede } = useSesion()
+  const { conectado, perfil, obras, obra, casas, elegirObra, cargando, error, recargar, puede } = useSesion()
 
   if (!configurado) return (
     <main><div className="card"><h2>Falta conectar la hoja de Google</h2><p>Falta la dirección del Apps Script en <code>src/config.ts</code>. Los pasos están en el README.</p></div></main>
@@ -26,7 +26,7 @@ export default function App() {
 
   const tabs = [
     ...(puede('jornada') ? [['/jornada', 'Jornada', I.jornada] as const] : []),
-    ...(puede('pedir', 'recibir', 'compras') ? [['/bodega', 'Bodega', I.bodega] as const] : []),
+    ...(puede('pedir', 'recibir', 'salidas', 'compras') ? [['/bodega', 'Bodega', I.bodega] as const] : []),
     ...(puede('informes') ? [['/informes', 'Informes', I.informes] as const] : []),
     ['/ajustes', 'Ajustes', I.ajustes] as const,
   ]
@@ -43,14 +43,14 @@ export default function App() {
                 {activas.map((o) => <option key={o.id} value={o.id}>{o.nombre}</option>)}
               </select>
             ) : <div className="marca" style={{ fontWeight: 700 }}>{obra?.nombre ?? 'Sin obra asignada'}</div>}
-            <div className="sub">{perfil.nombre}</div>
+            <div className="sub">{casas.length > 1 ? `${casas.length} casas · ` : ''}{perfil.nombre}</div>
           </div>
         </div>
       </header>
       <main>
         <Routes>
           {puede('jornada') && <Route path="/jornada" element={obra ? <Jornada /> : <SinObra />} />}
-          {puede('pedir', 'recibir', 'compras') && <Route path="/bodega" element={obra ? <Bodega /> : <SinObra />} />}
+          {puede('pedir', 'recibir', 'salidas', 'compras') && <Route path="/bodega" element={obra ? <Bodega /> : <SinObra />} />}
           {puede('informes') && <Route path="/informes" element={obra ? <Informes /> : <SinObra />} />}
           <Route path="/ajustes" element={<Ajustes />} />
           <Route path="*" element={<Navigate to={tabs[0][0]} replace />} />

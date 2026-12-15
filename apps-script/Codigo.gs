@@ -8,7 +8,7 @@
  * el script ordena las pestañas (migración) según VERSION.
  */
 
-const VERSION = 3
+const VERSION = 4
 // Hoja de cálculo que sirve de base de datos. La primera vez el script la crea en la cuenta
 // que lo publica y guarda su id en las propiedades del script (ID_HOJA).
 let LIBRO_CACHE = null
@@ -31,23 +31,29 @@ const TABLAS = {
   Usuarios: ['id', 'usuario', 'nombre', 'permisos', 'obras', 'activo', 'hash', 'sal', 'creado_en'],
   Sesiones: ['token', 'usuario_id', 'expira'],
   Obras: ['id', 'nombre', 'ubicacion', 'activa', 'creado_en'],
+  // Una obra (ej.: Racar Garden) tiene varias casas; cada grupo y cada salida dicen a qué casa van.
+  Casas: ['id', 'obra_id', 'nombre', 'activa', 'creado_en'],
   Trabajadores: ['id', 'nombre', 'cargo', 'activo', 'creado_en'],
+  Contratistas: ['id', 'nombre', 'especialidad', 'activo', 'creado_en'],
   Actividades: ['id', 'nombre', 'unidad', 'activo', 'creado_en'],
   // Jornada: en la mañana se arma cada grupo (actividad + personas); en la tarde se anota la cantidad hecha.
-  Grupos: ['id', 'obra_id', 'fecha', 'actividad_id', 'lugar', 'cantidad', 'nota', 'foto_id', 'creado_por', 'creado_en', 'avance_por', 'avance_en'],
+  Grupos: ['id', 'obra_id', 'casa_id', 'fecha', 'actividad_id', 'lugar', 'cantidad', 'nota', 'foto_id', 'creado_por', 'creado_en', 'avance_por', 'avance_en'],
   GrupoPersonas: ['grupo_id', 'trabajador_id', 'horas', 'obra_id', 'fecha'],
   // Bodega
   Materiales: ['id', 'codigo', 'nombre', 'categoria', 'unidad', 'sinonimos', 'foto_id', 'activo', 'creado_por', 'creado_en'],
-  Pedidos: ['id', 'numero', 'obra_id', 'fecha', 'fecha_llegada', 'urgente', 'estado', 'nota', 'creado_por', 'creado_en'],
+  Pedidos: ['id', 'numero', 'obra_id', 'casa_id', 'fecha', 'fecha_llegada', 'urgente', 'estado', 'nota', 'creado_por', 'creado_en'],
   PedidoItems: ['id', 'pedido_id', 'material_id', 'cantidad', 'recibido', 'nota'],
   Recepciones: ['id', 'pedido_id', 'item_id', 'material_id', 'cantidad', 'fecha', 'creado_por', 'creado_en'],
+  // Salida de bodega: para qué casa y quién retira (un trabajador o un contratista).
+  Salidas: ['id', 'numero', 'obra_id', 'casa_id', 'fecha', 'retira_tipo', 'retira_id', 'retira_nombre', 'nota', 'creado_por', 'creado_en'],
+  SalidaItems: ['id', 'salida_id', 'material_id', 'cantidad', 'nota'],
 }
 const NUMERICOS = ['cantidad', 'horas', 'recibido', 'numero']
 const BOOLEANOS = ['activo', 'activa', 'urgente']
 /** Pestañas de la versión anterior. Se borran si están vacías; si tienen datos se renombran "Antiguo - …". */
 const OBSOLETAS = ['Jornadas', 'Cuadrillas', 'Miembros', 'Movimientos', 'Requerimientos', 'RequerimientoItems']
 
-const PERMISOS = ['jornada', 'corregir', 'personal', 'informes', 'pedir', 'recibir', 'compras', 'admin']
+const PERMISOS = ['jornada', 'corregir', 'personal', 'informes', 'pedir', 'recibir', 'salidas', 'compras', 'admin']
 
 const ACTIVIDADES_BASE = [
   ['Replanteo y nivelación', 'm2'], ['Excavación manual', 'm3'], ['Relleno compactado', 'm3'],
@@ -117,6 +123,13 @@ function instalar() {
     else h.setName('Antiguo - ' + nombre)
   })
   ;['Hoja 1', 'Sheet1'].forEach(function (n) { const h = ss.getSheetByName(n); if (h && ss.getSheets().length > 1) ss.deleteSheet(h) })
+  // cada obra necesita al menos una casa: se crea una con el nombre de la obra y se asigna a lo que no tenga casa
+  const casas = leer('Casas')
+  leer('Obras').forEach(function (o) {
+    let c = casas.filter(function (x) { return x.obra_id === o.id })[0]
+    if (!c) { c = insertar('Casas', { id: uuid(), obra_id: o.id, nombre: o.nombre, activa: true, creado_en: ahora() }); casas.push(c) }
+    leer('Grupos').filter(function (g) { return g.obra_id === o.id && !g.casa_id }).forEach(function (g) { actualizar('Grupos', g, { casa_id: c.id }) })
+  })
   if (leer('Actividades').length === 0) {
     insertarVarios('Actividades', ACTIVIDADES_BASE.map(function (a) { return { id: uuid(), nombre: a[0], unidad: a[1], activo: true, creado_en: ahora() } }))
   }
@@ -320,7 +333,10 @@ const ACCIONES = {
     const perfil = limpiar(yo)
     perfil.permisos = puede(yo, 'admin') ? PERMISOS.slice() : yo.permisosLista
     delete perfil.permisosLista; delete perfil.obrasLista
-    return { perfil: perfil, obras: obras.map(limpiar), hoy: hoyEc(), horas_jornada: HORAS_JORNADA }
+    const ids = {}
+    obras.forEach(function (o) { ids[o.id] = true })
+    const casas = leer('Casas').filter(function (c) { return ids[c.obra_id] }).map(limpiar)
+    return { perfil: perfil, obras: obras.map(limpiar), casas: casas, hoy: hoyEc(), horas_jornada: HORAS_JORNADA }
   },
 
   cambiarClave: function (p, yo) {
@@ -332,8 +348,8 @@ const ACCIONES = {
 
   // --- personal y actividades
   catalogos: function (p, yo) {
-    exigir(yo, 'jornada', 'informes', 'personal')
-    return { trabajadores: leer('Trabajadores').map(limpiar), actividades: leer('Actividades').map(limpiar) }
+    exigir(yo, 'jornada', 'informes', 'personal', 'salidas', 'compras')
+    return { trabajadores: leer('Trabajadores').map(limpiar), actividades: leer('Actividades').map(limpiar), contratistas: leer('Contratistas').map(limpiar) }
   },
 
   guardarTrabajador: function (p, yo) {
@@ -367,6 +383,34 @@ const ACCIONES = {
     })
   },
 
+  /** Contratistas que retiran material (eléctricos, ceramiqueros…). Se crean desde Ajustes o desde una salida. */
+  guardarContratista: function (p, yo) {
+    exigir(yo, 'personal', 'salidas')
+    const f = p.fila || {}
+    const nombre = limpiarNombre(f.nombre)
+    if (nombre.length < 3) throw new Error('Escribe el nombre del contratista')
+    return conBloqueo(function () {
+      const o = { nombre: nombre, especialidad: String(f.especialidad || '').trim(), activo: f.activo !== false }
+      if (f.id) return limpiar(actualizar('Contratistas', porId('Contratistas', f.id), o))
+      const igual = leer('Contratistas').filter(function (c) { return normalizar(c.nombre) === normalizar(nombre) })[0]
+      if (igual) return limpiar(igual.activo ? igual : actualizar('Contratistas', igual, { activo: true }))
+      return insertar('Contratistas', Object.assign({ id: uuid(), creado_en: ahora() }, o))
+    })
+  },
+
+  guardarCasa: function (p, yo) {
+    exigir(yo, 'admin')
+    const f = p.fila || {}
+    const nombre = limpiarNombre(f.nombre)
+    if (nombre.length < 2) throw new Error('Escribe el nombre de la casa')
+    return conBloqueo(function () {
+      if (f.id) return limpiar(actualizar('Casas', porId('Casas', f.id), { nombre: nombre, activa: f.activa !== false }))
+      porId('Obras', f.obra_id)
+      if (leer('Casas').some(function (c) { return c.obra_id === f.obra_id && normalizar(c.nombre) === normalizar(nombre) })) throw new Error('Esa casa ya existe en la obra')
+      return insertar('Casas', { id: uuid(), obra_id: f.obra_id, nombre: nombre, activa: true, creado_en: ahora() })
+    })
+  },
+
   // --- obras y usuarios (administrador)
   guardarObra: function (p, yo) {
     exigir(yo, 'admin')
@@ -375,7 +419,9 @@ const ACCIONES = {
     return conBloqueo(function () {
       const o = { nombre: String(f.nombre).trim(), ubicacion: f.ubicacion || '', activa: f.activa !== false }
       if (f.id) return limpiar(actualizar('Obras', porId('Obras', f.id), o))
-      return insertar('Obras', Object.assign({ id: uuid(), creado_en: ahora() }, o))
+      const nueva = insertar('Obras', Object.assign({ id: uuid(), creado_en: ahora() }, o))
+      insertar('Casas', { id: uuid(), obra_id: nueva.id, nombre: nueva.nombre, activa: true, creado_en: ahora() })
+      return nueva
     })
   },
 
@@ -430,7 +476,8 @@ const ACCIONES = {
       enObra(yo, obra)
       fechaEditable(yo, fecha)
       porId('Actividades', p.actividad_id)
-      const datos = { obra_id: obra, fecha: fecha, actividad_id: p.actividad_id, lugar: String(p.lugar || '').trim() }
+      const casa = casaDe(obra, p.casa_id || (g0 && g0.casa_id))
+      const datos = { obra_id: obra, casa_id: casa, fecha: fecha, actividad_id: p.actividad_id, lugar: String(p.lugar || '').trim() }
       const g = g0 ? actualizar('Grupos', g0, datos) : insertar('Grupos', Object.assign({ id: uuid(), creado_por: yo.id, creado_en: ahora() }, datos))
       const id = g0 ? g0.id : g.id
       const actuales = leer('GrupoPersonas').filter(function (m) { return m.grupo_id === id })
@@ -491,7 +538,7 @@ const ACCIONES = {
         const id = uuid()
         const ps = personas.filter(function (m) { return m.grupo_id === g.id && activos[m.trabajador_id] })
         if (!ps.length) return
-        nuevos.push({ id: id, obra_id: g.obra_id, fecha: p.fecha, actividad_id: g.actividad_id, lugar: g.lugar, creado_por: yo.id, creado_en: ahora() })
+        nuevos.push({ id: id, obra_id: g.obra_id, casa_id: g.casa_id, fecha: p.fecha, actividad_id: g.actividad_id, lugar: g.lugar, creado_por: yo.id, creado_en: ahora() })
         ps.forEach(function (m) { nuevasP.push({ grupo_id: id, trabajador_id: m.trabajador_id, horas: HORAS_JORNADA, obra_id: g.obra_id, fecha: p.fecha }) })
       })
       insertarVarios('Grupos', nuevos)
@@ -518,14 +565,16 @@ const ACCIONES = {
     const hasta = esFecha(p.hasta) ? p.hasta : '9999-12-31'
     const acumulado = {}
     leer('Grupos').forEach(function (g) {
-      if (g.obra_id === p.obra_id && g.fecha <= hasta && g.cantidad !== null) acumulado[g.actividad_id] = (acumulado[g.actividad_id] || 0) + g.cantidad
+      if (g.obra_id !== p.obra_id || g.fecha > hasta || g.cantidad === null) return
+      const a = (acumulado[g.actividad_id] = acumulado[g.actividad_id] || {})
+      a[g.casa_id || ''] = (a[g.casa_id || ''] || 0) + g.cantidad
     })
     return { grupos: gruposDe(function (g) { return g.obra_id === p.obra_id && g.fecha >= desde && g.fecha <= hasta }), acumulado: acumulado }
   },
 
   // --- bodega: catálogo único de materiales
   materiales: function (p, yo) {
-    exigir(yo, 'pedir', 'recibir', 'compras')
+    exigir(yo, 'pedir', 'recibir', 'salidas', 'compras', 'informes')
     return leer('Materiales').filter(function (m) { return m.activo || puede(yo, 'admin') }).map(limpiar)
   },
 
@@ -568,6 +617,7 @@ const ACCIONES = {
       actualizar('Materiales', de, { activo: false, sinonimos: unirSinonimos(de.sinonimos, ['unido a ' + a.codigo]) })
       leer('PedidoItems').filter(function (i) { return i.material_id === de.id }).forEach(function (i) { actualizar('PedidoItems', i, { material_id: a.id }) })
       leer('Recepciones').filter(function (i) { return i.material_id === de.id }).forEach(function (i) { actualizar('Recepciones', i, { material_id: a.id }) })
+      leer('SalidaItems').filter(function (i) { return i.material_id === de.id }).forEach(function (i) { actualizar('SalidaItems', i, { material_id: a.id }) })
       return true
     })
   },
@@ -600,7 +650,7 @@ const ACCIONES = {
       })
       const ids = {}
       nuevos.forEach(function (m) { ids[m.id] = true })
-      const usados = leer('PedidoItems').filter(function (i) { return !ids[i.material_id] })
+      const usados = leer('PedidoItems').concat(leer('SalidaItems')).filter(function (i) { return !ids[i.material_id] })
       if (usados.length) throw new Error('Hay ' + usados.length + ' productos que están en pedidos y faltan en el catálogo nuevo')
       reescribir('Materiales', nuevos)
       return { productos: nuevos.length, antes: actuales.length }
@@ -640,7 +690,7 @@ const ACCIONES = {
       const mats = {}
       leer('Materiales').forEach(function (m) { mats[m.id] = m })
       items.forEach(function (i) { if (!mats[i.material_id] || !mats[i.material_id].activo) throw new Error('Hay un material que ya no está en el catálogo') })
-      const datos = { fecha_llegada: p.fecha_llegada, urgente: p.urgente === true, nota: String(p.nota || '').trim() }
+      const datos = { casa_id: p.casa_id ? casaDe(p.obra_id, p.casa_id) : '', fecha_llegada: p.fecha_llegada, urgente: p.urgente === true, nota: String(p.nota || '').trim() }
       let r
       if (p.id) {
         r = porId('Pedidos', p.id)
@@ -705,9 +755,79 @@ const ACCIONES = {
       return true
     })
   },
+
+  // --- bodega: salidas de material
+  salidas: function (p, yo) {
+    exigir(yo, 'salidas', 'compras', 'informes')
+    enObra(yo, p.obra_id)
+    const desde = esFecha(p.desde) ? p.desde : '0000-01-01'
+    const hasta = esFecha(p.hasta) ? p.hasta : '9999-12-31'
+    const sals = leer('Salidas').filter(function (s) { return s.obra_id === p.obra_id && s.fecha >= desde && s.fecha <= hasta })
+    const ids = {}
+    sals.forEach(function (s) { ids[s.id] = true })
+    const items = leer('SalidaItems').filter(function (i) { return ids[i.salida_id] })
+    const nombres = {}
+    leer('Usuarios').forEach(function (u) { nombres[u.id] = u.nombre })
+    return sals.sort(function (a, b) { return b.numero - a.numero }).map(function (s) {
+      const o = limpiar(s)
+      o.registrado_por = nombres[s.creado_por] || ''
+      o.items = items.filter(function (i) { return i.salida_id === s.id }).map(limpiar)
+      return o
+    })
+  },
+
+  /** Material que sale de bodega: casa, quién lo retira (trabajador o contratista) y cantidades. */
+  guardarSalida: function (p, yo) {
+    exigir(yo, 'salidas')
+    enObra(yo, p.obra_id)
+    if (!esFecha(p.fecha) || p.fecha > hoyEc()) throw new Error('Fecha no válida')
+    if (!p.casa_id) throw new Error('Elige para qué casa sale el material')
+    if (p.retira_tipo !== 'trabajador' && p.retira_tipo !== 'contratista') throw new Error('Elige quién retira el material')
+    const items = (p.items || []).filter(function (i) { return i.material_id && Number(i.cantidad) > 0 })
+    if (!items.length) throw new Error('Agrega al menos un material con su cantidad')
+    return conBloqueo(function () {
+      const casa = casaDe(p.obra_id, p.casa_id)
+      const quien = porId(p.retira_tipo === 'trabajador' ? 'Trabajadores' : 'Contratistas', p.retira_id)
+      const mats = {}
+      leer('Materiales').forEach(function (m) { mats[m.id] = m })
+      items.forEach(function (i) { if (!mats[i.material_id] || !mats[i.material_id].activo) throw new Error('Hay un material que ya no está en el catálogo') })
+      const numero = leer('Salidas').reduce(function (mx, x) { return Math.max(mx, Number(x.numero) || 0) }, 0) + 1
+      const s = insertar('Salidas', {
+        id: uuid(), numero: numero, obra_id: p.obra_id, casa_id: casa, fecha: p.fecha, retira_tipo: p.retira_tipo, retira_id: quien.id,
+        retira_nombre: quien.nombre, nota: String(p.nota || '').trim(), creado_por: yo.id, creado_en: ahora(),
+      })
+      insertarVarios('SalidaItems', items.map(function (i) { return { id: uuid(), salida_id: s.id, material_id: i.material_id, cantidad: Number(i.cantidad), nota: String(i.nota || '').trim() } }))
+      return { id: s.id, numero: numero }
+    })
+  },
+
+  /** Borra una salida mal registrada: quien la registró (dentro de 24 h), o compras. */
+  borrarSalida: function (p, yo) {
+    exigir(yo, 'salidas', 'compras')
+    return conBloqueo(function () {
+      const s = porId('Salidas', p.id)
+      enObra(yo, s.obra_id)
+      const reciente = Date.now() - new Date(s.creado_en).getTime() < 24 * 3600e3
+      if (!puede(yo, 'compras') && !(s.creado_por === yo.id && reciente)) throw new Error('Solo quien la registró puede borrarla, dentro de las 24 horas')
+      borrar('SalidaItems', function (i) { return i.salida_id === s.id })
+      borrar('Salidas', function (x) { return x.id === s.id })
+      return true
+    })
+  },
 }
 
 // ------------------------------------------------------------------ ayudas
+
+/** Comprueba que la casa sea de la obra (si no se indica y la obra tiene una sola casa, usa esa). */
+function casaDe(obraId, casaId) {
+  const casas = leer('Casas').filter(function (c) { return c.obra_id === obraId })
+  if (!casaId) {
+    if (casas.length === 1) return casas[0].id
+    throw new Error('Elige la casa')
+  }
+  if (!casas.some(function (c) { return c.id === casaId })) throw new Error('Esa casa no es de esta obra')
+  return casaId
+}
 
 function gruposDe(cond) {
   const personas = leer('GrupoPersonas')

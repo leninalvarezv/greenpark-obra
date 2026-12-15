@@ -1,35 +1,45 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import type { Actividad, Grupo, Material, Pedido, Trabajador } from '../lib/tipos'
+import type { Actividad, Grupo, Material, Pedido, Salida, Trabajador } from '../lib/tipos'
 import { csv, descargarTexto, fechaCorta, lunes, num, repartir, sumarDias } from '../lib/util'
-import { useToast } from '../components/ui'
+import { ElegirCasa, useToast } from '../components/ui'
 
-type Vista = 'personal' | 'actividades' | 'asistencia' | 'material'
+type Vista = 'personal' | 'actividades' | 'asistencia' | 'material' | 'salidas'
 
 export default function Informes() {
-  const { obra, hoy, horasJornada: HJ, puede } = useSesion()
+  const { obra, hoy, horasJornada: HJ, casas, todasCasas } = useSesion()
   const toast = useToast()
   const [desde, setDesde] = useState(lunes(hoy))
   const [hasta, setHasta] = useState(hoy)
   const [vista, setVista] = useState<Vista>('personal')
-  const [datos, setDatos] = useState<{ grupos: Grupo[]; acumulado: Record<string, number> } | null>(null)
+  const [casa, setCasa] = useState('')
+  const [crudo, setCrudo] = useState<{ grupos: Grupo[]; acumulado: Record<string, Record<string, number>> } | null>(null)
+  const [salidasTodas, setSalidas] = useState<Salida[] | null>(null)
   const [peds, setPeds] = useState<Pedido[] | null>(null)
   const [mats, setMats] = useState<Material[]>([])
   const [trab, setTrab] = useState<Trabajador[]>([])
   const [acts, setActs] = useState<Actividad[]>([])
-  const verMaterial = puede('pedir', 'recibir', 'compras')
 
   useEffect(() => {
     api<{ trabajadores: Trabajador[]; actividades: Actividad[] }>('catalogos').then((c) => { setTrab(c.trabajadores); setActs(c.actividades) }).catch((e) => toast((e as Error).message))
-    if (verMaterial) api<Material[]>('materiales').then(setMats).catch(() => {})
+    api<Material[]>('materiales').then(setMats).catch(() => {})
   }, [])
   useEffect(() => {
     if (!obra) return
-    setDatos(null)
-    api<{ grupos: Grupo[]; acumulado: Record<string, number> }>('informe', { obra_id: obra.id, desde, hasta }).then(setDatos).catch((e) => toast((e as Error).message))
-    if (verMaterial) api<Pedido[]>('pedidos', { obra_id: obra.id, desde, hasta }).then(setPeds).catch(() => setPeds([]))
+    setCrudo(null)
+    api<{ grupos: Grupo[]; acumulado: Record<string, Record<string, number>> }>('informe', { obra_id: obra.id, desde, hasta }).then(setCrudo).catch((e) => toast((e as Error).message))
+    api<Pedido[]>('pedidos', { obra_id: obra.id, desde, hasta }).then(setPeds).catch(() => setPeds([]))
+    api<Salida[]>('salidas', { obra_id: obra.id, desde, hasta }).then(setSalidas).catch(() => setSalidas([]))
   }, [obra?.id, desde, hasta])
+
+  /** Todo filtrado por la casa elegida (vacío = todas). */
+  const datos = useMemo(() => crudo && {
+    grupos: crudo.grupos.filter((g) => !casa || g.casa_id === casa),
+    acumulado: Object.fromEntries(Object.entries(crudo.acumulado).map(([aid, pc]) => [aid, Object.entries(pc).filter(([c]) => !casa || c === casa).reduce((s, [, n]) => s + n, 0)])),
+  }, [crudo, casa])
+  const sals = useMemo(() => salidasTodas?.filter((x) => !casa || x.casa_id === casa) ?? null, [salidasTodas, casa])
+  const nCasa = (id: string | null) => todasCasas.find((c) => c.id === id)?.nombre ?? 'General'
 
   const tById = useMemo(() => Object.fromEntries(trab.map((t) => [t.id, t])), [trab])
   const aById = useMemo(() => Object.fromEntries(acts.map((a) => [a.id, a])), [acts])
@@ -83,15 +93,34 @@ export default function Informes() {
   }, [trab, detalle, diasObra, tById])
 
   const material = useMemo(() => {
-    const pm = new Map<string, { pedido: number; recibido: number }>()
-    ;(peds ?? []).filter((r) => r.estado !== 'anulado').forEach((r) => r.items.forEach((i) => {
-      const o = pm.get(i.material_id) ?? { pedido: 0, recibido: 0 }
+    const pm = new Map<string, { pedido: number; recibido: number; salio: number }>()
+    const de = (id: string) => pm.get(id) ?? { pedido: 0, recibido: 0, salio: 0 }
+    ;(peds ?? []).filter((r) => r.estado !== 'anulado' && (!casa || r.casa_id === casa)).forEach((r) => r.items.forEach((i) => {
+      const o = de(i.material_id)
       o.pedido += i.cantidad; o.recibido += i.recibido ?? 0
       pm.set(i.material_id, o)
     }))
+    ;(sals ?? []).forEach((x) => x.items.forEach((i) => { const o = de(i.material_id); o.salio += i.cantidad; pm.set(i.material_id, o) }))
     return [...pm.entries()].map(([mid, o]) => ({ m: mById[mid], ...o, falta: Math.max(0, o.pedido - o.recibido) }))
       .sort((a, b) => (a.m?.nombre ?? '').localeCompare(b.m?.nombre ?? ''))
-  }, [peds, mById])
+  }, [peds, sals, mById, casa])
+
+  /** Salidas sumadas por quién retira, casa y material. */
+  const salidas = useMemo(() => {
+    const q = new Map<string, { nombre: string; tipo: string; filas: Map<string, { casa: string; m?: Material; c: number }> }>()
+    ;(sals ?? []).forEach((x) => {
+      const k = x.retira_tipo + '|' + x.retira_id
+      const o = q.get(k) ?? { nombre: x.retira_nombre, tipo: x.retira_tipo, filas: new Map() }
+      x.items.forEach((i) => {
+        const kf = x.casa_id + '|' + i.material_id
+        const f = o.filas.get(kf) ?? { casa: nCasa(x.casa_id), m: mById[i.material_id], c: 0 }
+        f.c += i.cantidad; o.filas.set(kf, f)
+      })
+      q.set(k, o)
+    })
+    return [...q.values()].map((o) => ({ ...o, filas: [...o.filas.values()].sort((a, b) => a.casa.localeCompare(b.casa, undefined, { numeric: true }) || (a.m?.nombre ?? '').localeCompare(b.m?.nombre ?? '')) }))
+      .sort((a, b) => a.tipo.localeCompare(b.tipo) || a.nombre.localeCompare(b.nombre))
+  }, [sals, mById, todasCasas])
 
   const periodo = `${fechaCorta(desde)} al ${fechaCorta(hasta)}`
   const nombreArchivo = (t: string, ext: string) => `${t}_${obra?.nombre.replace(/[^\w-]+/g, '_')}_${desde}_${hasta}.${ext}`
@@ -108,15 +137,20 @@ export default function Informes() {
       cab: ['Actividad', 'Unidad', 'Días', 'Horas-hombre', 'Hecho en el periodo', `Por persona y jornada (${HJ} h)`, 'Acumulado total'],
       filas: actividades.map((x) => [x.a?.nombre ?? '—', x.a?.unidad ?? '', x.dias.size, num(x.hh, 1), num(x.c), x.rinde == null ? '—' : num(x.rinde), num(x.acu)]),
     }
+    if (vista === 'salidas') return {
+      titulo: 'Salidas de bodega', derecha: [5],
+      cab: ['Quién retira', 'Tipo', 'Casa', 'Material', 'Unidad', 'Cantidad'],
+      filas: salidas.flatMap((q) => q.filas.map((f) => [q.nombre, q.tipo === 'contratista' ? 'Contratista' : 'Trabajador', f.casa, f.m?.nombre ?? '—', f.m?.unidad ?? '', num(f.c)])),
+    }
     if (vista === 'asistencia') return {
       titulo: 'Asistencia del personal', derecha: [1, 2, 3],
       cab: ['Trabajador', 'Días trabajados', 'Horas', 'Días sin trabajar', 'Fechas sin trabajar'],
       filas: asistencia.map((x) => [x.nombre, x.dias, num(x.horas, 1), x.faltas.length, x.faltas.map(fechaCorta).join(', ')]),
     }
     return {
-      titulo: 'Material pedido y recibido', derecha: [2, 3, 4],
-      cab: ['Material', 'Unidad', 'Pedido', 'Recibido', 'Falta'],
-      filas: material.map((x) => [x.m?.nombre ?? '—', x.m?.unidad ?? '', num(x.pedido), num(x.recibido), num(x.falta)]),
+      titulo: 'Material pedido, recibido y entregado', derecha: [2, 3, 4, 5],
+      cab: ['Material', 'Unidad', 'Pedido', 'Recibido', 'Falta llegar', 'Salió de bodega'],
+      filas: material.map((x) => [x.m?.nombre ?? '—', x.m?.unidad ?? '', num(x.pedido), num(x.recibido), num(x.falta), num(x.salio)]),
     }
   }
 
@@ -126,7 +160,7 @@ export default function Informes() {
       const { pdfTabla } = await import('../lib/pdf')
       await pdfTabla({
         titulo: t.titulo, horizontal: t.cab.length > 5, archivo: nombreArchivo(t.titulo.replace(/\s+/g, '-'), 'pdf'), derecha: t.derecha,
-        lineas: [`Obra: ${obra?.nombre}`, `Del ${periodo}`, `${diasObra.length} día(s) con registro`],
+        lineas: [`Obra: ${obra?.nombre}${casa ? ' · ' + nCasa(casa) : casas.length > 1 ? ' · todas las casas' : ''}`, `Del ${periodo}`, ...(vista === 'material' || vista === 'salidas' ? [] : [`${diasObra.length} día(s) con registro`])],
         cabecera: t.cab, filas: t.filas,
         pie: vista === 'personal' || vista === 'actividades' ? `La cantidad de cada grupo se reparte entre sus integrantes según las horas trabajadas. "Por jornada" = cantidad hecha en ${HJ} horas.` : undefined,
       })
@@ -138,8 +172,8 @@ export default function Informes() {
   }
   function detalleExcel() {
     descargarTexto(nombreArchivo('Detalle-diario', 'csv'), csv([
-      ['Fecha', 'Trabajador', 'Actividad', 'Dónde', 'Horas', 'Unidad', 'Cantidad (su parte)', 'Cantidad del grupo', 'Nota'],
-      ...detalle.map((d) => [d.fecha, tById[d.tid]?.nombre, aById[d.g.actividad_id]?.nombre, d.g.lugar, d.horas, aById[d.g.actividad_id]?.unidad, d.cant ?? '', d.g.cantidad ?? '', d.g.nota]),
+      ['Fecha', 'Casa', 'Trabajador', 'Actividad', 'Dónde', 'Horas', 'Unidad', 'Cantidad (su parte)', 'Cantidad del grupo', 'Nota'],
+      ...detalle.map((d) => [d.fecha, nCasa(d.g.casa_id), tById[d.tid]?.nombre, aById[d.g.actividad_id]?.nombre, d.g.lugar, d.horas, aById[d.g.actividad_id]?.unidad, d.cant ?? '', d.g.cantidad ?? '', d.g.nota]),
     ]))
   }
 
@@ -156,13 +190,15 @@ export default function Informes() {
           <button className="sm" onClick={() => { const l = sumarDias(lunes(hoy), -7); setDesde(l); setHasta(sumarDias(l, 6)) }}>Semana pasada</button>
           <button className="sm" onClick={() => { setDesde(hoy.slice(0, 8) + '01'); setHasta(hoy) }}>Este mes</button>
         </div>
+        {casas.length > 1 && (<><label>Casa</label><ElegirCasa casas={casas} valor={casa} onCambiar={setCasa} opcional etiquetaVacia="Todas" /></>)}
       </div>
 
       <div className="pestanas">
         <button className={vista === 'personal' ? 'activa' : ''} onClick={() => setVista('personal')}>Rendimiento</button>
         <button className={vista === 'actividades' ? 'activa' : ''} onClick={() => setVista('actividades')}>Avance</button>
         <button className={vista === 'asistencia' ? 'activa' : ''} onClick={() => setVista('asistencia')}>Asistencia</button>
-        {verMaterial && <button className={vista === 'material' ? 'activa' : ''} onClick={() => setVista('material')}>Material</button>}
+        <button className={vista === 'material' ? 'activa' : ''} onClick={() => setVista('material')}>Material</button>
+        <button className={vista === 'salidas' ? 'activa' : ''} onClick={() => setVista('salidas')}>Salidas</button>
       </div>
 
       {datos === null ? <p className="vacio">Cargando…</p> : (
@@ -170,9 +206,9 @@ export default function Informes() {
           <div className="fila" style={{ marginBottom: 12 }}>
             <button className="pri" style={{ flex: 1 }} onClick={pdf}>Descargar PDF</button>
             <button style={{ flex: 1 }} onClick={excel}>Excel</button>
-            {vista !== 'material' && <button className="sm" onClick={detalleExcel} title="Una fila por persona y día">Detalle diario</button>}
+            {vista !== 'material' && vista !== 'salidas' && <button className="sm" onClick={detalleExcel} title="Una fila por persona y día">Detalle diario</button>}
           </div>
-          <p className="mute" style={{ marginTop: -4 }}>{diasObra.length} día(s) con registro del {periodo}.</p>
+          <p className="mute" style={{ marginTop: -4 }}>{vista === 'material' || vista === 'salidas' ? `Del ${periodo}.` : `${diasObra.length} día(s) con registro del ${periodo}.`}</p>
 
           {vista === 'personal' && (personal.length === 0 ? <div className="card vacio">No hay registros en estas fechas.</div> : personal.map((p) => (
             <div className="card" key={p.tid}>
@@ -207,12 +243,22 @@ export default function Informes() {
             </table></div>
           )}
 
-          {vista === 'material' && (peds === null ? <p className="vacio">Cargando…</p> : material.length === 0 ? <div className="card vacio">No hay pedidos en estas fechas.</div> : (
+          {vista === 'salidas' && (sals === null ? <p className="vacio">Cargando…</p> : salidas.length === 0 ? <div className="card vacio">No hay salidas en estas fechas.</div> : salidas.map((q, k) => (
+            <div className="card" key={k}>
+              <div className="fila entre"><b>{q.nombre}</b>{q.tipo === 'contratista' ? <span className="chip ambar">contratista</span> : <span className="chip">trabajador</span>}</div>
+              <div className="scroll"><table style={{ marginTop: 6 }}>
+                <thead><tr><th>Material</th>{casas.length > 1 && <th>Casa</th>}<th className="n">Cantidad</th></tr></thead>
+                <tbody>{q.filas.map((f, i) => <tr key={i}><td>{f.m?.nombre ?? '—'}</td>{casas.length > 1 && <td style={{ whiteSpace: "nowrap" }}>{f.casa}</td>}<td className="n">{num(f.c)} {f.m?.unidad}</td></tr>)}</tbody>
+              </table></div>
+            </div>
+          )))}
+
+          {vista === 'material' && (peds === null || sals === null ? <p className="vacio">Cargando…</p> : material.length === 0 ? <div className="card vacio">No hay pedidos ni salidas en estas fechas.</div> : (
             <div className="card scroll"><table>
-              <thead><tr><th>Material</th><th className="n">Pedido</th><th className="n">Recibido</th><th className="n">Falta</th></tr></thead>
+              <thead><tr><th>Material</th><th className="n">Pedido</th><th className="n">Llegó</th><th className="n">Falta</th><th className="n">Salió</th></tr></thead>
               <tbody>{material.map((x, i) => (
                 <tr key={i}><td>{x.m?.nombre ?? '—'}<div className="mute">{x.m?.unidad}</div></td>
-                  <td className="n">{num(x.pedido)}</td><td className="n">{num(x.recibido)}</td><td className="n">{x.falta ? <b>{num(x.falta)}</b> : '—'}</td></tr>
+                  <td className="n">{num(x.pedido)}</td><td className="n">{num(x.recibido)}</td><td className="n">{x.falta ? <b>{num(x.falta)}</b> : '—'}</td><td className="n">{num(x.salio)}</td></tr>
               ))}</tbody>
             </table></div>
           ))}

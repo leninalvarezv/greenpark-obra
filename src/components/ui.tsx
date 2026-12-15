@@ -36,3 +36,17 @@ export function BotonConfirmar({ children, onConfirmar, className = 'peligro' }:
   useEffect(() => { if (armado) { const t = setTimeout(() => setArmado(false), 4000); return () => clearTimeout(t) } }, [armado])
   return <button type="button" className={className} onClick={() => (armado ? onConfirmar() : setArmado(true))}>{armado ? '¿Seguro? Toca otra vez' : children}</button>
 }
+
+/** Botones para elegir la casa. Con `opcional` aparece primero la opción sin casa (General / Todas). */
+export function ElegirCasa({ casas, valor, onCambiar, opcional, etiquetaVacia = 'General' }: {
+  casas: { id: string; nombre: string }[]; valor: string; onCambiar: (id: string) => void; opcional?: boolean; etiquetaVacia?: string
+}) {
+  return (
+    <div className="fila envolver casas" role="radiogroup">
+      {opcional && <button type="button" role="radio" aria-checked={valor === ''} className={'sm' + (valor === '' ? ' pri' : '')} onClick={() => onCambiar('')}>{etiquetaVacia}</button>}
+      {casas.map((c) => (
+        <button key={c.id} type="button" role="radio" aria-checked={valor === c.id} className={'sm' + (valor === c.id ? ' pri' : '')} onClick={() => onCambiar(c.id)}>{c.nombre}</button>
+      ))}
+    </div>
+  )
+}

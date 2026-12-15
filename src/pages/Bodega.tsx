@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, subirFoto, urlFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
 import type { EstadoPedido, Material, Pedido } from '../lib/tipos'
+import Salidas from './Salidas'
 import { buscar, indexar } from '../lib/buscar'
 import { csv, descargarTexto, fechaCorta, n4, num, siguienteLaborable } from '../lib/util'
-import { BotonConfirmar, Modal, useToast } from '../components/ui'
+import { BotonConfirmar, ElegirCasa, Modal, useToast } from '../components/ui'
 
 const ESTADOS: Record<EstadoPedido, [string, string]> = {
   pendiente: ['Pendiente', 'ambar'], parcial: ['Llegó una parte', 'ambar'], recibido: ['Recibido', ''], anulado: ['Anulado', 'rojo'],
@@ -14,7 +15,7 @@ export const UNIDADES = ['u', 'saco', 'kg', 'lb', 'qq', 'm', 'm2', 'm3', 'galón
 export default function Bodega() {
   const { obra, puede } = useSesion()
   const toast = useToast()
-  const [vista, setVista] = useState<'pedidos' | 'nuevo' | 'pdf'>('pedidos')
+  const [vista, setVista] = useState<'pedidos' | 'nuevo' | 'salidas' | 'pdf'>(puede('pedir', 'recibir', 'compras') ? 'pedidos' : 'salidas')
   const [mats, setMats] = useState<Material[] | null>(null)
   const [peds, setPeds] = useState<Pedido[] | null>(null)
   const [editando, setEditando] = useState<Pedido | null>(null)
@@ -34,8 +35,9 @@ export default function Bodega() {
   return (
     <>
       <div className="pestanas">
-        <button className={vista === 'pedidos' ? 'activa' : ''} onClick={() => setVista('pedidos')}>Pedidos</button>
+        {puede('pedir', 'recibir', 'compras') && <button className={vista === 'pedidos' ? 'activa' : ''} onClick={() => setVista('pedidos')}>Pedidos</button>}
         {puede('pedir', 'compras') && <button className={vista === 'nuevo' ? 'activa' : ''} onClick={() => { setEditando(null); setVista('nuevo') }}>+ Nuevo pedido</button>}
+        {puede('salidas', 'compras') && <button className={vista === 'salidas' ? 'activa' : ''} onClick={() => setVista('salidas')}>Salidas</button>}
         {puede('compras') && <button className={vista === 'pdf' ? 'activa' : ''} onClick={() => setVista('pdf')}>PDF de pedidos</button>}
       </div>
 
@@ -44,6 +46,8 @@ export default function Bodega() {
         <FormPedido key={editando?.id ?? 'nuevo'} mats={mats} inicial={editando} obraId={obra.id}
           onProductoNuevo={(m) => setMats([...(mats ?? []).filter((x) => x.id !== m.id), m])}
           onListo={() => { setEditando(null); setVista('pedidos'); cargarPeds() }} />)}
+      {vista === 'salidas' && (mats === null ? <p className="vacio">Cargando materiales…</p> :
+        <Salidas mats={mats} onProductoNuevo={(m) => setMats([...(mats ?? []).filter((x) => x.id !== m.id), m])} />)}
       {vista === 'pdf' && <PdfPedidos obraNombre={obra.nombre} peds={peds} mById={mById} />}
     </>
   )
@@ -52,7 +56,7 @@ export default function Bodega() {
 // ------------------------------------------------------------------ lista de pedidos
 
 function Pedidos({ peds, mById, recargar, onEditar }: { peds: Pedido[] | null; mById: Record<string, Material>; recargar: () => void; onEditar: (r: Pedido) => void }) {
-  const { perfil, puede } = useSesion()
+  const { perfil, puede, todasCasas } = useSesion()
   const toast = useToast()
   const [abierto, setAbierto] = useState<string | null>(null)
   const [filtro, setFiltro] = useState<'activos' | 'todos'>('activos')
@@ -86,7 +90,7 @@ function Pedidos({ peds, mById, recargar, onEditar }: { peds: Pedido[] | null; m
           <div key={r.id} className={'card ' + (r.estado === 'recibido' ? 'verde' : r.estado === 'anulado' ? '' : 'ambar')}>
             <button className="cabecera" onClick={() => setAbierto(ver ? null : r.id)} aria-expanded={ver}>
               <span style={{ flex: 1 }}>
-                <b>N° {n4(r.numero)}</b> <span className={'chip ' + cls}>{txt}</span> {r.urgente && r.estado !== 'anulado' && <span className="chip rojo">Urgente</span>}
+                <b>N° {n4(r.numero)}</b> {r.casa_id && <span className="chip">{todasCasas.find((c) => c.id === r.casa_id)?.nombre}</span>} <span className={'chip ' + cls}>{txt}</span> {r.urgente && r.estado !== 'anulado' && <span className="chip rojo">Urgente</span>}
                 <span className="mute" style={{ display: 'block' }}>Llega: {fechaCorta(r.fecha_llegada)} · {r.items.length} material{r.items.length === 1 ? '' : 'es'} · pedido el {fechaCorta(r.fecha)} por {r.creado_por_nombre}</span>
               </span>
               <span className="mute">{ver ? '▲' : '▼'}</span>
@@ -183,21 +187,20 @@ function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
 }) {
   const { hoy } = useSesion()
   const toast = useToast()
-  const [q, setQ] = useState('')
   const [lineas, setLineas] = useState<Linea[]>(inicial?.items.map((i) => ({ material_id: i.material_id, cantidad: String(i.cantidad), nota: i.nota ?? '' })) ?? [])
   const [llegada, setLlegada] = useState(inicial?.fecha_llegada ?? siguienteLaborable(hoy))
   const [urgente, setUrgente] = useState(inicial?.urgente ?? false)
   const [nota, setNota] = useState(inicial?.nota ?? '')
   const [guardando, setGuardando] = useState(false)
-  const [crear, setCrear] = useState(false)
+  const [crear, setCrear] = useState<string | null>(null)
+  const [casaId, setCasaId] = useState(inicial?.casa_id ?? '')
+  const { casas } = useSesion()
   const activos = useMemo(() => mats.filter((m) => m.activo), [mats])
   const idx = useMemo(() => indexar(activos), [activos])
   const mById = useMemo(() => Object.fromEntries(mats.map((m) => [m.id, m])), [mats])
-  const resultados = useMemo(() => (q.trim().length >= 2 ? buscar(idx, q, 20) : []), [idx, q])
 
   function agregar(m: Material) {
     if (!lineas.some((l) => l.material_id === m.id)) setLineas([...lineas, { material_id: m.id, cantidad: '', nota: '' }])
-    setQ('')
     setTimeout(() => (document.getElementById('cant_' + m.id) as HTMLInputElement | null)?.focus(), 50)
   }
   const cambiar = (i: number, c: Partial<Linea>) => setLineas(lineas.map((l, k) => (k === i ? { ...l, ...c } : l)))
@@ -209,7 +212,7 @@ function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
     if (!llegada) return toast('Elige la fecha en que debe llegar')
     setGuardando(true)
     try {
-      const r = await api<{ numero: number }>('guardarPedido', { id: inicial?.id, obra_id: obraId, fecha_llegada: llegada, urgente, nota, items })
+      const r = await api<{ numero: number }>('guardarPedido', { id: inicial?.id, obra_id: obraId, casa_id: casaId, fecha_llegada: llegada, urgente, nota, items })
       toast(inicial ? 'Pedido actualizado' : `Pedido N° ${n4(r.numero)} enviado`)
       onListo()
     } catch (e) { toast((e as Error).message) }
@@ -219,23 +222,7 @@ function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
   return (
     <>
       <h2>{inicial ? `Cambiar pedido N° ${n4(inicial.numero)}` : 'Nuevo pedido de material'}</h2>
-      <div className="card">
-        <label htmlFor="buscar">Buscar material</label>
-        <input id="buscar" type="search" autoComplete="off" placeholder="Ej.: cemento, varilla 12, codo 110…" value={q} onChange={(e) => setQ(e.target.value)} />
-        {q.trim().length >= 2 && (
-          <div style={{ marginTop: 6 }}>
-            {resultados.map((m) => (
-              <button key={m.id} type="button" className="resultado" onClick={() => agregar(m)}>
-                {m.foto_id && <img src={urlFoto(m.foto_id, 120)!} alt="" />}
-                <span><b>{m.nombre}</b><span className="mute" style={{ display: 'block' }}>{m.unidad} · {m.categoria}</span></span>
-                <span className="mas">+</span>
-              </button>
-            ))}
-            {resultados.length === 0 && <p className="mute">No encontré “{q}”.</p>}
-            <button type="button" className="sm" style={{ marginTop: 6 }} onClick={() => setCrear(true)}>No está en la lista: crear producto nuevo</button>
-          </div>
-        )}
-      </div>
+      <BuscarMaterial idx={idx} onElegir={agregar} onCrear={(q) => setCrear(q)} />
 
       <div className="card verde">
         <h3>Materiales del pedido ({lineas.length})</h3>
@@ -257,6 +244,7 @@ function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
             </div>
           )
         })}
+        {casas.length > 1 && (<><label>Para qué casa (opcional)</label><ElegirCasa casas={casas} valor={casaId} onCambiar={setCasaId} opcional etiquetaVacia="General" /></>)}
         <div className="grid2" style={{ marginTop: 8 }}>
           <div>
             <label htmlFor="fl">Debe llegar el</label>
@@ -275,14 +263,41 @@ function FormPedido({ mats, inicial, obraId, onProductoNuevo, onListo }: {
         <button className="pri ancho" style={{ marginTop: 14 }} onClick={guardar} disabled={guardando}>{guardando ? 'Enviando…' : inicial ? 'Guardar cambios' : 'Enviar pedido'}</button>
       </div>
 
-      {crear && <ProductoNuevo nombre={q} idx={idx} onCerrar={() => setCrear(false)}
-        onElegir={(m) => { setCrear(false); agregar(m) }}
-        onCreado={(m) => { onProductoNuevo(m); setCrear(false); agregar(m) }} />}
+      {crear !== null && <ProductoNuevo nombre={crear} idx={idx} onCerrar={() => setCrear(null)}
+        onElegir={(m) => { setCrear(null); agregar(m) }}
+        onCreado={(m) => { onProductoNuevo(m); setCrear(null); agregar(m) }} />}
     </>
   )
 }
 
-function ProductoNuevo({ nombre: inicial, idx, onCerrar, onElegir, onCreado }: {
+/** Buscador del catálogo con tolerancia a errores; si no está, permite crear el producto. */
+export function BuscarMaterial({ idx, onElegir, onCrear, etiqueta = 'Buscar material' }: {
+  idx: ReturnType<typeof indexar>; onElegir: (m: Material) => void; onCrear?: (texto: string) => void; etiqueta?: string
+}) {
+  const [q, setQ] = useState('')
+  const resultados = useMemo(() => (q.trim().length >= 2 ? buscar(idx, q, 20) : []), [idx, q])
+  return (
+    <div className="card">
+      <label htmlFor="buscar">{etiqueta}</label>
+      <input id="buscar" type="search" autoComplete="off" placeholder="Ej.: cemento, varilla 12, codo 110…" value={q} onChange={(e) => setQ(e.target.value)} />
+      {q.trim().length >= 2 && (
+        <div style={{ marginTop: 6 }}>
+          {resultados.map((m) => (
+            <button key={m.id} type="button" className="resultado" onClick={() => { onElegir(m); setQ('') }}>
+              {m.foto_id && <img src={urlFoto(m.foto_id, 120)!} alt="" />}
+              <span><b>{m.nombre}</b><span className="mute" style={{ display: 'block' }}>{m.unidad} · {m.categoria}</span></span>
+              <span className="mas">+</span>
+            </button>
+          ))}
+          {resultados.length === 0 && <p className="mute">No encontré “{q}”.</p>}
+          {onCrear && <button type="button" className="sm" style={{ marginTop: 6 }} onClick={() => { onCrear(q); setQ('') }}>No está en la lista: crear producto nuevo</button>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function ProductoNuevo({ nombre: inicial, idx, onCerrar, onElegir, onCreado }: {
   nombre: string; idx: ReturnType<typeof indexar>; onCerrar: () => void; onElegir: (m: Material) => void; onCreado: (m: Material) => void
 }) {
   const toast = useToast()
@@ -336,31 +351,33 @@ function ProductoNuevo({ nombre: inicial, idx, onCerrar, onElegir, onCreado }: {
 // ------------------------------------------------------------------ PDF consolidado
 
 function PdfPedidos({ obraNombre, peds, mById }: { obraNombre: string; peds: Pedido[] | null; mById: Record<string, Material> }) {
-  const { hoy, perfil } = useSesion()
+  const { hoy, perfil, todasCasas, casas } = useSesion()
+  const nCasa = (id: string | null) => (id ? todasCasas.find((c) => c.id === id)?.nombre : '') || 'General'
   const toast = useToast()
   const [desde, setDesde] = useState(hoy)
   const [hasta, setHasta] = useState(hoy)
   const [soloFalta, setSoloFalta] = useState(true)
 
   const filas = useMemo(() => {
-    const g = new Map<string, { m?: Material; cantidad: number; llegada: string; urgente: boolean; pedidos: Set<number>; notas: Set<string> }>()
+    const g = new Map<string, { m?: Material; cantidad: number; llegada: string; urgente: boolean; casa: string; pedidos: Set<number>; notas: Set<string> }>()
     for (const r of peds ?? []) {
       if (r.estado === 'anulado' || r.fecha < desde || r.fecha > hasta) continue
       for (const i of r.items) {
         const c = soloFalta ? i.cantidad - (i.recibido ?? 0) : i.cantidad
         if (c <= 0) continue
-        const k = `${i.material_id}|${r.fecha_llegada}|${r.urgente}`
-        const o = g.get(k) ?? { m: mById[i.material_id], cantidad: 0, llegada: r.fecha_llegada, urgente: r.urgente, pedidos: new Set(), notas: new Set() }
+        const k = `${i.material_id}|${r.fecha_llegada}|${r.urgente}|${r.casa_id ?? ''}`
+        const o = g.get(k) ?? { m: mById[i.material_id], cantidad: 0, llegada: r.fecha_llegada, urgente: r.urgente, casa: nCasa(r.casa_id), pedidos: new Set(), notas: new Set() }
         o.cantidad += c; o.pedidos.add(r.numero); if (i.nota) o.notas.add(i.nota)
         g.set(k, o)
       }
     }
     return [...g.values()].sort((a, b) => Number(b.urgente) - Number(a.urgente) || a.llegada.localeCompare(b.llegada)
       || (a.m?.categoria ?? '').localeCompare(b.m?.categoria ?? '') || (a.m?.nombre ?? '').localeCompare(b.m?.nombre ?? ''))
-  }, [peds, mById, desde, hasta, soloFalta])
+  }, [peds, mById, desde, hasta, soloFalta, todasCasas])
+  const conCasa = casas.length > 1
   const notas = (peds ?? []).filter((r) => r.estado !== 'anulado' && r.fecha >= desde && r.fecha <= hasta && r.nota).map((r) => `N° ${n4(r.numero)}: ${r.nota}`)
   const tabla = filas.map((f, k) => [k + 1, f.m?.codigo ?? '', f.m?.nombre ?? '', f.m?.unidad ?? '', num(f.cantidad), fechaCorta(f.llegada), f.urgente ? 'URGENTE' : 'Normal',
-    [...f.pedidos].sort((a, b) => a - b).map(n4).join(', '), [...f.notas].join(' · ')])
+    ...(conCasa ? [f.casa] : []), [...f.pedidos].sort((a, b) => a - b).map(n4).join(', '), [...f.notas].join(' · ')])
   const periodo = desde === hasta ? fechaCorta(desde) : `${fechaCorta(desde)} al ${fechaCorta(hasta)}`
 
   async function pdf() {
@@ -369,7 +386,7 @@ function PdfPedidos({ obraNombre, peds, mById }: { obraNombre: string; peds: Ped
       await pdfTabla({
         titulo: 'Material solicitado', horizontal: true, archivo: `Material-solicitado_${desde}_${hasta}.pdf`,
         lineas: [`Obra: ${obraNombre}`, `Pedidos del ${periodo}`, soloFalta ? 'Solo lo que falta llegar' : 'Todo lo pedido', `Generado por ${perfil?.nombre ?? ''}`],
-        cabecera: ['#', 'Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', 'Pedido N°', 'Observación'],
+        cabecera: ['#', 'Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', ...(conCasa ? ['Casa'] : []), 'Pedido N°', 'Observación'],
         filas: tabla, derecha: [4], resaltar: (f) => f[6] === 'URGENTE',
         pie: notas.length ? 'Notas de los pedidos:\n' + notas.join('\n') : undefined,
       })
@@ -377,8 +394,8 @@ function PdfPedidos({ obraNombre, peds, mById }: { obraNombre: string; peds: Ped
   }
   function excel() {
     descargarTexto(`Material-solicitado_${desde}_${hasta}.csv`, csv([
-      ['Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', 'Pedido N°', 'Observación'],
-      ...filas.map((f) => [f.m?.codigo, f.m?.nombre, f.m?.unidad, f.cantidad, f.llegada, f.urgente ? 'Urgente' : 'Normal', [...f.pedidos].map(n4).join(', '), [...f.notas].join(' · ')]),
+      ['Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', 'Casa', 'Pedido N°', 'Observación'],
+      ...filas.map((f) => [f.m?.codigo, f.m?.nombre, f.m?.unidad, f.cantidad, f.llegada, f.urgente ? 'Urgente' : 'Normal', f.casa, [...f.pedidos].map(n4).join(', '), [...f.notas].join(' · ')]),
     ]))
   }
 
@@ -404,7 +421,7 @@ function PdfPedidos({ obraNombre, peds, mById }: { obraNombre: string; peds: Ped
             <thead><tr><th>Material</th><th className="n">Cantidad</th><th>Llega</th></tr></thead>
             <tbody>{filas.map((f, k) => (
               <tr key={k} className={f.urgente ? 'urgente' : ''}>
-                <td>{f.m?.nombre}<div className="mute">Pedido {[...f.pedidos].map(n4).join(', ')}{f.notas.size > 0 && ' · ' + [...f.notas].join(' · ')}</div></td>
+                <td>{f.m?.nombre}<div className="mute">{conCasa && `${f.casa} · `}Pedido {[...f.pedidos].map(n4).join(', ')}{f.notas.size > 0 && ' · ' + [...f.notas].join(' · ')}</div></td>
                 <td className="n">{num(f.cantidad)} {f.m?.unidad}</td>
                 <td>{fechaCorta(f.llegada)}{f.urgente && <div><span className="chip rojo">Urgente</span></div>}</td>
               </tr>
