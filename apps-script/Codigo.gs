@@ -484,22 +484,28 @@ const ACCIONES = {
     return { grupos: gruposDe(function (g) { return g.obra_id === p.obra_id && g.fecha === p.fecha }) }
   },
 
-  /** En la mañana: crea o cambia un grupo (actividad, lugar y personas). */
+  /**
+   * En la mañana: crea o cambia un grupo (actividad, lugar y personas).
+   * Admite un id puesto por quien llama (para guardados hechos sin señal, que se reintentan
+   * solos): si ese id ya existe se actualiza ese grupo en vez de crear uno repetido.
+   */
   guardarGrupo: function (p, yo) {
     exigir(yo, 'jornada')
     const ps = (p.trabajadores || []).filter(String)
     if (!p.actividad_id) throw new Error('Elige la actividad')
     if (!ps.length) throw new Error('Elige al menos un trabajador')
     return conBloqueo(function () {
-      const g0 = p.id ? porId('Grupos', p.id) : null
+      const g0 = p.id ? (leer('Grupos').filter(function (x) { return x.id === p.id })[0] || null) : null
       const obra = g0 ? g0.obra_id : p.obra_id
       const fecha = g0 ? g0.fecha : p.fecha
+      if (!obra) throw new Error('Falta la obra')
+      if (!esFecha(fecha)) throw new Error('Falta la fecha')
       enObra(yo, obra)
       fechaEditable(yo, fecha)
       porId('Actividades', p.actividad_id)
       const casa = casaDe(obra, p.casa_id || (g0 && g0.casa_id))
       const datos = { obra_id: obra, casa_id: casa, fecha: fecha, actividad_id: p.actividad_id, lugar: String(p.lugar || '').trim() }
-      const g = g0 ? actualizar('Grupos', g0, datos) : insertar('Grupos', Object.assign({ id: uuid(), creado_por: yo.id, creado_en: ahora() }, datos))
+      const g = g0 ? actualizar('Grupos', g0, datos) : insertar('Grupos', Object.assign({ id: p.id || uuid(), creado_por: yo.id, creado_en: ahora() }, datos))
       const id = g0 ? g0.id : g.id
       const actuales = leer('GrupoPersonas').filter(function (m) { return m.grupo_id === id })
       borrar('GrupoPersonas', function (m) { return m.grupo_id === id && ps.indexOf(m.trabajador_id) < 0 })
@@ -509,10 +515,12 @@ const ACCIONES = {
     })
   },
 
+  /** Si ya se había borrado (por ejemplo, un reintento sin señal) no es un error: queda igual. */
   borrarGrupo: function (p, yo) {
     exigir(yo, 'jornada')
     return conBloqueo(function () {
-      const g = porId('Grupos', p.id)
+      const g = leer('Grupos').filter(function (x) { return x.id === p.id })[0]
+      if (!g) return true
       enObra(yo, g.obra_id)
       fechaEditable(yo, g.fecha)
       borrar('GrupoPersonas', function (m) { return m.grupo_id === g.id })

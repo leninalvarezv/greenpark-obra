@@ -12,13 +12,22 @@ function ponerToken(t: string | null) {
   oyentes.forEach((f) => f())
 }
 
+/** Error de conectividad (sin red, caída a mitad de camino o muy lenta). Se puede reintentar más tarde. */
+export class ErrorConexion extends Error {}
+
+const TIEMPO_ESPERA_MS = 15000
+
 /** Llama al backend de Apps Script. El cuerpo va como texto para evitar el preflight CORS. */
 export async function api<T = unknown>(accion: string, datos: Record<string, unknown> = {}): Promise<T> {
   let r: Response
+  const control = new AbortController()
+  const limite = setTimeout(() => control.abort(), TIEMPO_ESPERA_MS)
   try {
-    r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ accion, token, ...datos }) })
+    r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ accion, token, ...datos }), signal: control.signal })
   } catch {
-    throw new Error('Sin conexión. Revisa el internet e intenta de nuevo.')
+    throw new ErrorConexion('Sin conexión. Revisa el internet e intenta de nuevo.')
+  } finally {
+    clearTimeout(limite)
   }
   const j = await r.json()
   if (!j.ok) {
