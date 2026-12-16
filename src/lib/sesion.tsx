@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { alCambiarSesion, api, hayToken } from './api'
+import { alCambiarSesion, api, ErrorConexion, hayToken } from './api'
+import { cacheGet, cacheSet } from './sincronia'
 import type { Casa, Obra, Perfil, Permiso } from './tipos'
 import { hoy as hoyLocal } from './util'
 
@@ -20,7 +21,11 @@ interface Ctx {
   hoy: string
   horasJornada: number
   puede: (...p: Permiso[]) => boolean
+  /** Lo que se ve viene de la caché del teléfono porque no hay señal ahora mismo. */
+  sinConexion: boolean
 }
+
+interface Inicio { perfil: Perfil; obras: Obra[]; casas: Casa[]; hoy: string; horas_jornada: number }
 const SesionCtx = createContext<Ctx>(null as unknown as Ctx)
 export const useSesion = () => useContext(SesionCtx)
 
@@ -34,15 +39,25 @@ export function SesionProvider({ children }: { children: ReactNode }) {
   const [horasJornada, setHoras] = useState(9)
   const [cargando, setCargando] = useState(false)
   const [error, setError] = useState('')
+  const [sinConexion, setSinConexion] = useState(false)
 
   useEffect(() => alCambiarSesion(() => setConectado(hayToken())), [])
 
+  const aplicar = (d: Inicio) => {
+    setPerfil(d.perfil); setObras(d.obras); setCasas((d.casas ?? []).sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? '', undefined, { numeric: true }))); setHoy(d.hoy); setHoras(d.horas_jornada)
+  }
   const recargar = async () => {
     setCargando(true); setError('')
     try {
-      const d = await api<{ perfil: Perfil; obras: Obra[]; casas: Casa[]; hoy: string; horas_jornada: number }>('inicio')
-      setPerfil(d.perfil); setObras(d.obras); setCasas((d.casas ?? []).sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? '', undefined, { numeric: true }))); setHoy(d.hoy); setHoras(d.horas_jornada)
-    } catch (e) { setError((e as Error).message) }
+      const d = await api<Inicio>('inicio')
+      aplicar(d); cacheSet('inicio', d); setSinConexion(false)
+    } catch (e) {
+      if (e instanceof ErrorConexion) {
+        const c = cacheGet<Inicio>('inicio')
+        if (c) { aplicar(c); setSinConexion(true); setCargando(false); return }
+      }
+      setError((e as Error).message)
+    }
     setCargando(false)
   }
   useEffect(() => { if (conectado) recargar(); else { setPerfil(null); setObras([]) } }, [conectado])
@@ -53,5 +68,5 @@ export function SesionProvider({ children }: { children: ReactNode }) {
   const elegirObra = (id: string) => { localStorage.setItem('obra', id); setObraId(id) }
   const puede = (...ps: Permiso[]) => !!perfil && (perfil.permisos.includes('admin') || ps.some((p) => perfil.permisos.includes(p)))
 
-  return <SesionCtx.Provider value={{ conectado, perfil, obras, obra, casas, todasCasas, elegirObra, recargar, cargando, error, hoy, horasJornada, puede }}>{children}</SesionCtx.Provider>
+  return <SesionCtx.Provider value={{ conectado, perfil, obras, obra, casas, todasCasas, elegirObra, recargar, cargando, error, hoy, horasJornada, puede, sinConexion }}>{children}</SesionCtx.Provider>
 }

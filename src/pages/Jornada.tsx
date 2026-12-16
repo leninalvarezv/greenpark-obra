@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, subirFoto } from '../lib/api'
+import { api, ErrorConexion, subirFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
+import { agregarCola, cacheGet, cacheSet, cancelarPendiente, uid } from '../lib/sincronia'
 import type { Actividad, Grupo, Trabajador } from '../lib/tipos'
 import { esLaborable, fechaLarga, mayuscula, num, repartir, sumarDias } from '../lib/util'
 import { BotonConfirmar, ElegirCasa, Foto, Modal, useToast } from '../components/ui'
@@ -17,16 +18,42 @@ export default function Jornada() {
 
   useEffect(() => {
     api<{ trabajadores: Trabajador[]; actividades: Actividad[] }>('catalogos').then((c) => {
-      setTrab(c.trabajadores.sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? '')))
-      setActs(c.actividades.sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? '')))
-    }).catch((e) => toast((e as Error).message))
+      const trabajadores = c.trabajadores.sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? ''))
+      const actividades = c.actividades.sort((a, b) => (a.nombre ?? '').localeCompare(b.nombre ?? ''))
+      setTrab(trabajadores); setActs(actividades)
+      cacheSet('catalogos', { trabajadores, actividades })
+    }).catch((e) => {
+      if (e instanceof ErrorConexion) {
+        const c = cacheGet<{ trabajadores: Trabajador[]; actividades: Actividad[] }>('catalogos')
+        if (c) { setTrab(c.trabajadores); setActs(c.actividades); return }
+      }
+      toast((e as Error).message)
+    })
   }, [])
+  const claveDia = obra ? `dia_${obra.id}_${fecha}` : ''
   const cargar = useCallback(async () => {
     if (!obra) return
-    try { setGrupos((await api<{ grupos: Grupo[] }>('dia', { obra_id: obra.id, fecha })).grupos) }
-    catch (e) { toast((e as Error).message) }
+    try {
+      const { grupos } = await api<{ grupos: Grupo[] }>('dia', { obra_id: obra.id, fecha })
+      setGrupos(grupos); cacheSet(claveDia, grupos)
+    } catch (e) {
+      if (e instanceof ErrorConexion) {
+        const c = cacheGet<Grupo[]>(claveDia)
+        if (c) { setGrupos(c); return }
+      }
+      toast((e as Error).message)
+    }
   }, [obra?.id, fecha])
   useEffect(() => { setGrupos(null); cargar() }, [cargar])
+  /** Aplica localmente (sin ir al servidor) un grupo recién guardado u eliminado sin señal. */
+  const aplicarLocal = useCallback((grupo: Grupo | null, idBorrado?: string) => {
+    setGrupos((prev) => {
+      const base = prev ?? []
+      const next = idBorrado ? base.filter((g) => g.id !== idBorrado) : grupo ? [...base.filter((g) => g.id !== grupo.id), grupo] : base
+      if (claveDia) cacheSet(claveDia, next)
+      return next
+    })
+  }, [claveDia])
 
   const tById = useMemo(() => Object.fromEntries(trab.map((t) => [t.id, t])), [trab])
   const aById = useMemo(() => Object.fromEntries(acts.map((a) => [a.id, a])), [acts])
@@ -99,8 +126,8 @@ export default function Jornada() {
                 <div key={casaId ?? 'x'}>
                   {casas.length > 1 && <h3 className="titulo-casa">{nombreCasa(casaId)} <span className="mute">· {gs.reduce((s, g) => s + g.personas.length, 0)} personas</span></h3>}
                   {gs.map((g) => (
-                    <TarjetaGrupo key={g.id} g={g} act={aById[g.actividad_id]} tById={tById} editable={editable}
-                      onEditar={() => setEditando({ g })} onGuardado={cargar} />
+                    <TarjetaGrupo key={g.id} g={g} act={aById[g.actividad_id]} tById={tById} editable={editable} nombreCasa={nombreCasa(g.casa_id)}
+                      onEditar={() => setEditando({ g })} onGuardado={cargar} onEncolado={aplicarLocal} />
                   ))}
                 </div>
               ))}
@@ -125,14 +152,16 @@ export default function Jornada() {
         <FormGrupo obraId={obra.id} fecha={fecha} g={editando.g} pre={editando.pre} casas={casas}
           otroGrupo={(tid, gid) => (dondeEsta[tid] ?? []).filter((x) => x !== gid).map((x) => nombreCasa((grupos ?? []).find((g) => g.id === x)?.casa_id ?? null))} acts={acts.filter((a) => a.activo || a.id === editando.g?.actividad_id)}
           onActividadNueva={(a) => setActs([...acts.filter((x) => x.id !== a.id), a].sort((x, y) => (x.nombre ?? '').localeCompare(y.nombre ?? '')))}
-          trab={trab} ocupados={asignados} onCerrar={() => setEditando(null)} onGuardado={() => { setEditando(null); cargar() }} />
+          trab={trab} ocupados={asignados} onCerrar={() => setEditando(null)} onGuardado={() => { setEditando(null); cargar() }}
+          onEncolado={(g, idBorrado) => { setEditando(null); aplicarLocal(g, idBorrado) }} />
       )}
     </>
   )
 }
 
-function TarjetaGrupo({ g, act, tById, editable, onEditar, onGuardado }: {
-  g: Grupo; act?: Actividad; tById: Record<string, Trabajador>; editable: boolean; onEditar: () => void; onGuardado: () => void
+function TarjetaGrupo({ g, act, tById, editable, nombreCasa, onEditar, onGuardado, onEncolado }: {
+  g: Grupo; act?: Actividad; tById: Record<string, Trabajador>; editable: boolean; nombreCasa: string
+  onEditar: () => void; onGuardado: () => void; onEncolado: (g: Grupo) => void
 }) {
   const { horasJornada } = useSesion()
   const toast = useToast()
@@ -154,11 +183,29 @@ function TarjetaGrupo({ g, act, tById, editable, onEditar, onGuardado }: {
     const c = cantidad.replace(',', '.')
     if (c === '' || isNaN(Number(c)) || Number(c) < 0) return toast('Escribe la cantidad hecha (puede ser 0)')
     setGuardando(true)
+    let foto_id = g.foto_id
+    let sinFoto = false
+    if (foto) {
+      try { foto_id = await subirFoto(foto) }
+      catch (e) {
+        if (e instanceof ErrorConexion) sinFoto = true
+        else { toast((e as Error).message); setGuardando(false); return }
+      }
+    }
+    const personas = g.personas.map((p) => ({ trabajador_id: p.trabajador_id, horas: Number(String(horas[p.trabajador_id]).replace(',', '.')) || 0 }))
+    const datos = { id: g.id, cantidad: Number(c), nota, foto_id, personas }
     try {
-      const foto_id = foto ? await subirFoto(foto) : g.foto_id
-      await api('avanceGrupo', { id: g.id, cantidad: Number(c), nota, foto_id, personas: g.personas.map((p) => ({ trabajador_id: p.trabajador_id, horas: Number(String(horas[p.trabajador_id]).replace(',', '.')) || 0 })) })
-      toast('Avance guardado'); setAbierto(false); onGuardado()
-    } catch (e) { toast((e as Error).message) }
+      await api('avanceGrupo', datos)
+      toast(sinFoto ? 'Avance guardado (la foto no se pudo subir, intenta de nuevo con señal)' : 'Avance guardado')
+      setAbierto(false); onGuardado()
+    } catch (e) {
+      if (e instanceof ErrorConexion) {
+        agregarCola({ clave: g.id + ':avance', accion: 'avanceGrupo', datos, resumen: `Avance: ${act?.nombre ?? 'actividad'} · ${nombreCasa}` })
+        toast('Sin señal: el avance se guardó en el teléfono' + (sinFoto ? ' (sin la foto)' : ''))
+        setAbierto(false)
+        onEncolado({ ...g, cantidad: Number(c), nota, foto_id, personas: g.personas.map((p) => ({ ...p, horas: personas.find((x) => x.trabajador_id === p.trabajador_id)?.horas ?? p.horas })) })
+      } else toast((e as Error).message)
+    }
     setGuardando(false)
   }
 
@@ -218,11 +265,12 @@ function TarjetaGrupo({ g, act, tById, editable, onEditar, onGuardado }: {
   )
 }
 
-function FormGrupo({ obraId, fecha, g, pre, casas, otroGrupo, acts, trab, ocupados, onActividadNueva, onCerrar, onGuardado }: {
+function FormGrupo({ obraId, fecha, g, pre, casas, otroGrupo, acts, trab, ocupados, onActividadNueva, onCerrar, onGuardado, onEncolado }: {
   obraId: string; fecha: string; g: Grupo | null; pre?: string; casas: { id: string; nombre: string }[]; otroGrupo: (tid: string, gid?: string) => string[]
   acts: Actividad[]; trab: Trabajador[]; ocupados: Set<string>
-  onActividadNueva: (a: Actividad) => void; onCerrar: () => void; onGuardado: () => void
+  onActividadNueva: (a: Actividad) => void; onCerrar: () => void; onGuardado: () => void; onEncolado: (g: Grupo | null, idBorrado?: string) => void
 }) {
+  const { horasJornada } = useSesion()
   const toast = useToast()
   const propios = new Set(g?.personas.map((p) => p.trabajador_id) ?? [])
   const [casaId, setCasaId] = useState(g?.casa_id ?? (casas.length === 1 ? casas[0].id : casas.find((c) => c.id === localStorage.getItem('ultimaCasa'))?.id ?? ''))
@@ -241,11 +289,27 @@ function FormGrupo({ obraId, fecha, g, pre, casas, otroGrupo, acts, trab, ocupad
     if (!actId) return toast('Elige la actividad')
     if (sel.size === 0) return toast('Elige al menos un trabajador')
     setGuardando(true)
+    localStorage.setItem('ultimaCasa', casaId)
+    const id = g?.id ?? uid()
+    const datos = { id, obra_id: obraId, casa_id: casaId, fecha, actividad_id: actId, lugar, trabajadores: [...sel] }
     try {
-      localStorage.setItem('ultimaCasa', casaId)
-      await api('guardarGrupo', { id: g?.id, obra_id: obraId, casa_id: casaId, fecha, actividad_id: actId, lugar, trabajadores: [...sel] })
+      await api('guardarGrupo', datos)
       toast('Grupo guardado'); onGuardado()
-    } catch (e) { toast((e as Error).message) }
+    } catch (e) {
+      if (e instanceof ErrorConexion) {
+        const horasPrevias = Object.fromEntries((g?.personas ?? []).map((p) => [p.trabajador_id, p.horas]))
+        const grupoLocal: Grupo = {
+          id, obra_id: obraId, casa_id: casaId, fecha, actividad_id: actId, lugar: lugar || null,
+          cantidad: g?.cantidad ?? null, nota: g?.nota ?? null, foto_id: g?.foto_id ?? null,
+          personas: [...sel].map((tid) => ({ grupo_id: id, trabajador_id: tid, horas: horasPrevias[tid] ?? horasJornada, fecha })),
+        }
+        const nombreAct = acts.find((a) => a.id === actId)?.nombre ?? 'actividad'
+        const nombreCasa = casas.find((c) => c.id === casaId)?.nombre ?? ''
+        agregarCola({ clave: id, accion: 'guardarGrupo', datos, resumen: `${nombreAct} · ${nombreCasa}` })
+        toast('Sin señal: se guardó en el teléfono, se enviará solo')
+        onEncolado(grupoLocal)
+      } else toast((e as Error).message)
+    }
     setGuardando(false)
   }
   async function crearActividad() {
@@ -262,7 +326,20 @@ function FormGrupo({ obraId, fecha, g, pre, casas, otroGrupo, acts, trab, ocupad
   async function quitar() {
     if (!g) return
     try { await api('borrarGrupo', { id: g.id }); toast('Grupo eliminado'); onGuardado() }
-    catch (e) { toast((e as Error).message) }
+    catch (e) {
+      if (e instanceof ErrorConexion) {
+        // si el grupo (y su avance) se habían guardado sin señal y todavía no se enviaron, se cancelan sin más: nunca llegaron a existir en el servidor
+        const creacionPendiente = cancelarPendiente(g.id)
+        cancelarPendiente(g.id + ':avance')
+        if (!creacionPendiente) {
+          const nombreAct = acts.find((a) => a.id === g.actividad_id)?.nombre ?? 'actividad'
+          const nombreCasa = casas.find((c) => c.id === g.casa_id)?.nombre ?? ''
+          agregarCola({ clave: g.id + ':borrar', accion: 'borrarGrupo', datos: { id: g.id }, resumen: `Eliminar: ${nombreAct} · ${nombreCasa}` })
+        }
+        toast('Grupo eliminado (se confirma cuando haya señal)')
+        onEncolado(null, g.id)
+      } else toast((e as Error).message)
+    }
   }
 
   return (

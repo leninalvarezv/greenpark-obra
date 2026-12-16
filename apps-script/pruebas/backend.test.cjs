@@ -68,6 +68,20 @@ llamar('avanceGrupo', { id: g1, cantidad: 27, nota: 'ok', personas: [{ trabajado
 dia = llamar('dia', { obra_id: 'O7', fecha: '2026-12-15' }, tr)
 assert.equal(dia.grupos[0].cantidad, 27)
 assert.equal(dia.grupos[0].personas.find((p) => p.trabajador_id === 'T4').horas, 4.5)
+
+// --- idempotencia (para reintentos de la cola sin señal): un id puesto por quien llama no duplica
+const idOffline = 'g-offline-1'
+llamar('guardarGrupo', { id: idOffline, obra_id: 'O7', fecha: '2026-12-15', actividad_id: act.id, lugar: 'Fachada', trabajadores: ['T6'] }, tr)
+llamar('guardarGrupo', { id: idOffline, obra_id: 'O7', fecha: '2026-12-15', actividad_id: act.id, lugar: 'Fachada', trabajadores: ['T6'] }, tr) // reintento: mismo id
+dia = llamar('dia', { obra_id: 'O7', fecha: '2026-12-15' }, tr)
+assert.equal(dia.grupos.filter((g) => g.id === idOffline).length, 1, 'el reintento no duplica el grupo')
+assert.equal(dia.grupos.length, 2)
+// borrar dos veces (reintento) no es un error
+llamar('borrarGrupo', { id: idOffline }, tr)
+llamar('borrarGrupo', { id: idOffline }, tr)
+dia = llamar('dia', { obra_id: 'O7', fecha: '2026-12-15' }, tr)
+assert.equal(dia.grupos.length, 1)
+
 // días pasados y futuros
 assert.throws(() => llamar('guardarGrupo', { obra_id: 'O7', fecha: '2026-12-14', actividad_id: act.id, trabajadores: ['T5'] }, tr), /Corregir/)
 assert.throws(() => llamar('guardarGrupo', { obra_id: 'O7', fecha: '2026-12-16', actividad_id: act.id, trabajadores: ['T5'] }, tok), /todavía/)

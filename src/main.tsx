@@ -5,6 +5,9 @@ import './styles.css'
 import App from './App'
 import { SesionProvider } from './lib/sesion'
 import { ToastProvider } from './components/ui'
+import { iniciarSincronia } from './lib/sincronia'
+
+iniciarSincronia()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

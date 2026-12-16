@@ -1,6 +1,7 @@
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { configurado, salir } from './lib/api'
 import { useSesion } from './lib/sesion'
+import { IndicadorCola } from './components/ui'
 import Login from './pages/Login'
 import Jornada from './pages/Jornada'
 import Informes from './pages/Informes'
@@ -15,7 +16,7 @@ const I = {
 }
 
 export default function App() {
-  const { conectado, perfil, obras, obra, casas, elegirObra, cargando, error, recargar, puede } = useSesion()
+  const { conectado, perfil, obras, obra, casas, elegirObra, cargando, error, recargar, puede, sinConexion } = useSesion()
 
   if (!configurado) return (
     <main><div className="card"><h2>Falta conectar la hoja de Google</h2><p>Falta la dirección del Apps Script en <code>src/config.ts</code>. Los pasos están en el README.</p></div></main>
@@ -45,6 +46,10 @@ export default function App() {
             ) : <div className="marca" style={{ fontWeight: 700 }}>{obra?.nombre ?? 'Sin obra asignada'}</div>}
             <div className="sub">{casas.length > 1 ? `${casas.length} casas · ` : ''}{perfil.nombre}</div>
           </div>
+        </div>
+        <div className="fila envolver">
+          {sinConexion && <span className="chip ambar" style={{ marginTop: 8 }}>Sin señal: viendo datos guardados</span>}
+          <IndicadorCola />
         </div>
       </header>
       <main>
