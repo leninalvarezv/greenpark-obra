@@ -19,6 +19,7 @@ export default function Salidas({ mats, onProductoNuevo }: { mats: Material[]; o
   const [nueva, setNueva] = useState(false)
   const [filtroCasa, setFiltroCasa] = useState('')
   const [cuantas, setCuantas] = useState(30)
+  const [q, setQ] = useState('')
   const mById = useMemo(() => Object.fromEntries(mats.map((m) => [m.id, m])), [mats])
   const nCasa = (id: string | null) => todasCasas.find((c) => c.id === id)?.nombre ?? '—'
 
@@ -40,7 +41,10 @@ export default function Salidas({ mats, onProductoNuevo }: { mats: Material[]; o
       onCancelar={() => setNueva(false)} onListo={() => { setNueva(false); cargar() }} />
   )
 
-  const lista = (sals ?? []).filter((s) => !filtroCasa || s.casa_id === filtroCasa)
+  const qn = normalizar(q)
+  const lista = (sals ?? []).filter((s) => (!filtroCasa || s.casa_id === filtroCasa) && (!qn
+    || n4(s.numero).includes(qn) || normalizar(s.retira_nombre).includes(qn) || normalizar(s.nota).includes(qn)
+    || s.items.some((i) => normalizar(mById[i.material_id]?.nombre).includes(qn) || normalizar(mById[i.material_id]?.codigo).includes(qn) || normalizar(i.nota).includes(qn))))
   return (
     <>
       <div className="fila entre">
@@ -48,7 +52,9 @@ export default function Salidas({ mats, onProductoNuevo }: { mats: Material[]; o
         {puede('salidas') && <button className="sm pri" onClick={() => setNueva(true)} disabled={!personas}>+ Registrar salida</button>}
       </div>
       {casas.length > 1 && <ElegirCasa casas={casas} valor={filtroCasa} onCambiar={setFiltroCasa} opcional etiquetaVacia="Todas" />}
-      {sals === null ? <p className="vacio">Cargando…</p> : lista.length === 0 ? <p className="vacio">Todavía no hay salidas registradas.</p> : (
+      <input type="search" autoComplete="off" aria-label="Buscar material o N° de salida" placeholder="Buscar material o N° de salida…"
+        value={q} onChange={(e) => setQ(e.target.value)} style={{ marginBottom: 10 }} />
+      {sals === null ? <p className="vacio">Cargando…</p> : lista.length === 0 ? <p className="vacio">{sals.length ? (qn ? 'No encontré ese material en las salidas.' : 'No hay salidas para esa casa.') : 'Todavía no hay salidas registradas.'}</p> : (
         <>
           {lista.slice(0, cuantas).map((s) => {
             const reciente = Date.now() - new Date(s.creado_en).getTime() < 24 * 3600e3
