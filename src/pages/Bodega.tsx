@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, subirFoto, urlFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import type { EstadoPedido, Material, Pedido } from '../lib/tipos'
+import type { EstadoPedido, Material, Pedido, Proveedor } from '../lib/tipos'
 import Salidas from './Salidas'
 import { buscar, indexar } from '../lib/buscar'
 import { csv, descargarTexto, fechaCorta, n4, num, siguienteLaborable } from '../lib/util'
@@ -19,6 +19,7 @@ export default function Bodega() {
   const [mats, setMats] = useState<Material[] | null>(null)
   const [peds, setPeds] = useState<Pedido[] | null>(null)
   const [editando, setEditando] = useState<Pedido | null>(null)
+  const [proveedores, setProveedores] = useState<Proveedor[]>([])
 
   const cargarMats = useCallback(async () => {
     try { setMats(await api<Material[]>('materiales')) } catch (e) { toast((e as Error).message) }
@@ -29,7 +30,17 @@ export default function Bodega() {
   }, [obra?.id])
   useEffect(() => { cargarMats() }, [cargarMats])
   useEffect(() => { setPeds(null); cargarPeds() }, [cargarPeds])
+  useEffect(() => {
+    if (!puede('compras')) return
+    api<{ proveedores: Proveedor[] }>('catalogos').then((d) => setProveedores(d.proveedores)).catch((e) => toast((e as Error).message))
+  }, [])
   const mById = useMemo(() => Object.fromEntries((mats ?? []).map((m) => [m.id, m])), [mats])
+  const asignarProveedor = useCallback(async (materialId: string, proveedorId: string | null) => {
+    try {
+      const m = await api<Material>('asignarProveedor', { material_id: materialId, proveedor_id: proveedorId })
+      setMats((prev) => (prev ?? []).map((x) => (x.id === m.id ? m : x)))
+    } catch (e) { toast((e as Error).message) }
+  }, [])
 
   if (!obra) return null
   return (
@@ -48,7 +59,7 @@ export default function Bodega() {
           onListo={() => { setEditando(null); setVista('pedidos'); cargarPeds() }} />)}
       {vista === 'salidas' && (mats === null ? <p className="vacio">Cargando materiales…</p> :
         <Salidas mats={mats} onProductoNuevo={(m) => setMats([...(mats ?? []).filter((x) => x.id !== m.id), m])} />)}
-      {vista === 'pdf' && <PdfPedidos obraNombre={obra.nombre} peds={peds} mById={mById} />}
+      {vista === 'pdf' && <PdfPedidos obraNombre={obra.nombre} peds={peds} mById={mById} proveedores={proveedores} onAsignarProveedor={asignarProveedor} />}
     </>
   )
 }
@@ -350,13 +361,20 @@ export function ProductoNuevo({ nombre: inicial, idx, onCerrar, onElegir, onCrea
 
 // ------------------------------------------------------------------ PDF consolidado
 
-function PdfPedidos({ obraNombre, peds, mById }: { obraNombre: string; peds: Pedido[] | null; mById: Record<string, Material> }) {
+function PdfPedidos({ obraNombre, peds, mById, proveedores, onAsignarProveedor }: {
+  obraNombre: string; peds: Pedido[] | null; mById: Record<string, Material>
+  proveedores: Proveedor[]; onAsignarProveedor: (materialId: string, proveedorId: string | null) => void
+}) {
   const { hoy, perfil, todasCasas, casas } = useSesion()
   const nCasa = (id: string | null) => (id ? todasCasas.find((c) => c.id === id)?.nombre : '') || 'General'
   const toast = useToast()
   const [desde, setDesde] = useState(hoy)
   const [hasta, setHasta] = useState(hoy)
   const [soloFalta, setSoloFalta] = useState(true)
+  const [filtroProv, setFiltroProv] = useState('todos') // 'todos' | 'sin' | id de proveedor
+
+  const provOrden = useMemo(() => [...proveedores].sort((a, b) => Number(b.activo) - Number(a.activo) || a.nombre.localeCompare(b.nombre)), [proveedores])
+  const provById = useMemo(() => Object.fromEntries(proveedores.map((pr) => [pr.id, pr])), [proveedores])
 
   const filas = useMemo(() => {
     const g = new Map<string, { m?: Material; cantidad: number; llegada: string; urgente: boolean; casa: string; pedidos: Set<number>; notas: Set<string> }>()
@@ -374,28 +392,38 @@ function PdfPedidos({ obraNombre, peds, mById }: { obraNombre: string; peds: Ped
     return [...g.values()].sort((a, b) => Number(b.urgente) - Number(a.urgente) || a.llegada.localeCompare(b.llegada)
       || (a.m?.categoria ?? '').localeCompare(b.m?.categoria ?? '') || (a.m?.nombre ?? '').localeCompare(b.m?.nombre ?? ''))
   }, [peds, mById, desde, hasta, soloFalta, todasCasas])
+  const filasFiltradas = useMemo(() => filas.filter((f) => {
+    if (filtroProv === 'todos') return true
+    if (filtroProv === 'sin') return !f.m?.proveedor_id
+    return f.m?.proveedor_id === filtroProv
+  }), [filas, filtroProv])
   const conCasa = casas.length > 1
+  const conProveedor = filtroProv === 'todos' || filtroProv === 'sin'
+  const nombreProv = (id: string | null | undefined) => (id ? provById[id]?.nombre ?? 'Proveedor eliminado' : 'Sin asignar')
   const notas = (peds ?? []).filter((r) => r.estado !== 'anulado' && r.fecha >= desde && r.fecha <= hasta && r.nota).map((r) => `N° ${n4(r.numero)}: ${r.nota}`)
-  const tabla = filas.map((f, k) => [k + 1, f.m?.codigo ?? '', f.m?.nombre ?? '', f.m?.unidad ?? '', num(f.cantidad), fechaCorta(f.llegada), f.urgente ? 'URGENTE' : 'Normal',
-    ...(conCasa ? [f.casa] : []), [...f.pedidos].sort((a, b) => a - b).map(n4).join(', '), [...f.notas].join(' · ')])
+  const tabla = filasFiltradas.map((f, k) => [k + 1, f.m?.codigo ?? '', f.m?.nombre ?? '', f.m?.unidad ?? '', num(f.cantidad), fechaCorta(f.llegada), f.urgente ? 'URGENTE' : 'Normal',
+    ...(conCasa ? [f.casa] : []), ...(conProveedor ? [nombreProv(f.m?.proveedor_id)] : []), [...f.pedidos].sort((a, b) => a - b).map(n4).join(', '), [...f.notas].join(' · ')])
   const periodo = desde === hasta ? fechaCorta(desde) : `${fechaCorta(desde)} al ${fechaCorta(hasta)}`
+  const sufijoProv = filtroProv === 'todos' ? '' : filtroProv === 'sin' ? '_sin-proveedor' : `_${nombreProv(filtroProv).replace(/[^a-zA-Z0-9]+/g, '-')}`
+  const tituloProv = filtroProv === 'todos' ? '' : filtroProv === 'sin' ? ' · Sin proveedor asignado' : ` · Cotizar a ${nombreProv(filtroProv)}`
 
   async function pdf() {
     try {
       const { pdfTabla } = await import('../lib/pdf')
       await pdfTabla({
-        titulo: 'Material solicitado', horizontal: true, archivo: `Material-solicitado_${desde}_${hasta}.pdf`,
+        titulo: 'Material solicitado' + tituloProv, horizontal: true, archivo: `Material-solicitado${sufijoProv}_${desde}_${hasta}.pdf`,
         lineas: [`Obra: ${obraNombre}`, `Pedidos del ${periodo}`, soloFalta ? 'Solo lo que falta llegar' : 'Todo lo pedido', `Generado por ${perfil?.nombre ?? ''}`],
-        cabecera: ['#', 'Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', ...(conCasa ? ['Casa'] : []), 'Pedido N°', 'Observación'],
+        cabecera: ['#', 'Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', ...(conCasa ? ['Casa'] : []), ...(conProveedor ? ['Proveedor'] : []), 'Pedido N°', 'Observación'],
         filas: tabla, derecha: [4], resaltar: (f) => f[6] === 'URGENTE',
         pie: notas.length ? 'Notas de los pedidos:\n' + notas.join('\n') : undefined,
       })
     } catch { toast('No se pudo generar el PDF') }
   }
   function excel() {
-    descargarTexto(`Material-solicitado_${desde}_${hasta}.csv`, csv([
-      ['Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', 'Casa', 'Pedido N°', 'Observación'],
-      ...filas.map((f) => [f.m?.codigo, f.m?.nombre, f.m?.unidad, f.cantidad, f.llegada, f.urgente ? 'Urgente' : 'Normal', f.casa, [...f.pedidos].map(n4).join(', '), [...f.notas].join(' · ')]),
+    descargarTexto(`Material-solicitado${sufijoProv}_${desde}_${hasta}.csv`, csv([
+      ['Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', 'Casa', ...(conProveedor ? ['Proveedor'] : []), 'Pedido N°', 'Observación'],
+      ...filasFiltradas.map((f) => [f.m?.codigo, f.m?.nombre, f.m?.unidad, f.cantidad, f.llegada, f.urgente ? 'Urgente' : 'Normal', f.casa,
+        ...(conProveedor ? [nombreProv(f.m?.proveedor_id)] : []), [...f.pedidos].map(n4).join(', '), [...f.notas].join(' · ')]),
     ]))
   }
 
@@ -410,20 +438,33 @@ function PdfPedidos({ obraNombre, peds, mById }: { obraNombre: string; peds: Ped
           <div><label htmlFor="ph">Hasta</label><input id="ph" type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} /></div>
         </div>
         <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={soloFalta} onChange={(e) => setSoloFalta(e.target.checked)} /> Solo lo que falta llegar</label>
+        <label htmlFor="pprov">Proveedor</label>
+        <select id="pprov" value={filtroProv} onChange={(e) => setFiltroProv(e.target.value)}>
+          <option value="todos">Todos (lo que se pidió)</option>
+          <option value="sin">Sin asignar</option>
+          {provOrden.map((pr) => <option key={pr.id} value={pr.id}>{pr.nombre}{!pr.activo ? ' (oculto)' : ''}</option>)}
+        </select>
         <div className="fila" style={{ marginTop: 10 }}>
-          <button className="pri" style={{ flex: 1 }} onClick={pdf} disabled={!filas.length}>Descargar PDF</button>
-          <button style={{ flex: 1 }} onClick={excel} disabled={!filas.length}>Excel</button>
+          <button className="pri" style={{ flex: 1 }} onClick={pdf} disabled={!filasFiltradas.length}>Descargar PDF</button>
+          <button style={{ flex: 1 }} onClick={excel} disabled={!filasFiltradas.length}>Excel</button>
         </div>
       </div>
-      {filas.length === 0 ? <p className="vacio">No hay material pedido en esas fechas.</p> : (
+      {filasFiltradas.length === 0 ? <p className="vacio">No hay material pedido en esas fechas{filtroProv !== 'todos' ? ' para ese proveedor' : ''}.</p> : (
         <div className="card scroll">
           <table>
-            <thead><tr><th>Material</th><th className="n">Cantidad</th><th>Llega</th></tr></thead>
-            <tbody>{filas.map((f, k) => (
+            <thead><tr><th>Material</th><th className="n">Cantidad</th><th>Llega</th><th>Proveedor</th></tr></thead>
+            <tbody>{filasFiltradas.map((f, k) => (
               <tr key={k} className={f.urgente ? 'urgente' : ''}>
                 <td>{f.m?.nombre}<div className="mute">{conCasa && `${f.casa} · `}Pedido {[...f.pedidos].map(n4).join(', ')}{f.notas.size > 0 && ' · ' + [...f.notas].join(' · ')}</div></td>
                 <td className="n">{num(f.cantidad)} {f.m?.unidad}</td>
                 <td>{fechaCorta(f.llegada)}{f.urgente && <div><span className="chip rojo">Urgente</span></div>}</td>
+                <td>
+                  <select aria-label={`Proveedor de ${f.m?.nombre ?? ''}`} style={{ width: 'auto' }}
+                    value={f.m?.proveedor_id ?? ''} onChange={(e) => f.m && onAsignarProveedor(f.m.id, e.target.value || null)}>
+                    <option value="">Sin asignar</option>
+                    {provOrden.map((pr) => <option key={pr.id} value={pr.id}>{pr.nombre}</option>)}
+                  </select>
+                </td>
               </tr>
             ))}</tbody>
           </table>
