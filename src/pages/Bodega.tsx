@@ -3,7 +3,7 @@ import { api, subirFoto, urlFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
 import type { EstadoPedido, Material, Pedido, Proveedor } from '../lib/tipos'
 import Salidas from './Salidas'
-import { buscar, indexar } from '../lib/buscar'
+import { buscar, indexar, normalizar } from '../lib/buscar'
 import { csv, descargarTexto, fechaCorta, n4, num, siguienteLaborable } from '../lib/util'
 import { BotonConfirmar, ElegirCasa, Modal, useToast } from '../components/ui'
 
@@ -72,6 +72,7 @@ function Pedidos({ peds, mById, recargar, onEditar }: { peds: Pedido[] | null; m
   const [abierto, setAbierto] = useState<string | null>(null)
   const [filtro, setFiltro] = useState<'activos' | 'todos'>('activos')
   const [recibiendo, setRecibiendo] = useState<Pedido | null>(null)
+  const [q, setQ] = useState('')
 
   async function anular(r: Pedido) {
     try { await api('anularPedido', { id: r.id }); toast(`Pedido N° ${n4(r.numero)} anulado`); recargar() }
@@ -83,7 +84,10 @@ function Pedidos({ peds, mById, recargar, onEditar }: { peds: Pedido[] | null; m
   }
 
   if (peds === null) return <p className="vacio">Cargando pedidos…</p>
-  const lista = peds.filter((r) => filtro === 'todos' || r.estado === 'pendiente' || r.estado === 'parcial')
+  const qn = normalizar(q)
+  const lista = peds.filter((r) => (filtro === 'todos' || r.estado === 'pendiente' || r.estado === 'parcial') && (!qn
+    || n4(r.numero).includes(qn) || normalizar(r.nota).includes(qn) || normalizar(r.creado_por_nombre).includes(qn)
+    || r.items.some((i) => normalizar(mById[i.material_id]?.nombre).includes(qn) || normalizar(mById[i.material_id]?.codigo).includes(qn) || normalizar(i.nota).includes(qn))))
   return (
     <>
       <div className="fila entre">
@@ -92,7 +96,9 @@ function Pedidos({ peds, mById, recargar, onEditar }: { peds: Pedido[] | null; m
           <option value="activos">Por llegar</option><option value="todos">Todos</option>
         </select>
       </div>
-      {lista.length === 0 && <p className="vacio">{peds.length ? 'No hay material por llegar.' : 'Todavía no hay pedidos.'}</p>}
+      <input type="search" autoComplete="off" aria-label="Buscar material o N° de pedido" placeholder="Buscar material o N° de pedido…"
+        value={q} onChange={(e) => setQ(e.target.value)} style={{ marginBottom: 10 }} />
+      {lista.length === 0 && <p className="vacio">{peds.length ? (qn ? 'No encontré ese material en los pedidos.' : 'No hay material por llegar.') : 'Todavía no hay pedidos.'}</p>}
       {lista.map((r) => {
         const [txt, cls] = ESTADOS[r.estado]
         const ver = abierto === r.id
@@ -372,6 +378,7 @@ function PdfPedidos({ obraNombre, peds, mById, proveedores, onAsignarProveedor }
   const [hasta, setHasta] = useState(hoy)
   const [soloFalta, setSoloFalta] = useState(true)
   const [filtroProv, setFiltroProv] = useState('todos') // 'todos' | 'sin' | id de proveedor
+  const [q, setQ] = useState('')
 
   const provOrden = useMemo(() => [...proveedores].sort((a, b) => Number(b.activo) - Number(a.activo) || a.nombre.localeCompare(b.nombre)), [proveedores])
   const provById = useMemo(() => Object.fromEntries(proveedores.map((pr) => [pr.id, pr])), [proveedores])
@@ -397,11 +404,14 @@ function PdfPedidos({ obraNombre, peds, mById, proveedores, onAsignarProveedor }
     if (filtroProv === 'sin') return !f.m?.proveedor_id
     return f.m?.proveedor_id === filtroProv
   }), [filas, filtroProv])
+  const qn = normalizar(q)
+  const filasMostradas = useMemo(() => (!qn ? filasFiltradas : filasFiltradas.filter((f) =>
+    normalizar(f.m?.nombre).includes(qn) || normalizar(f.m?.codigo).includes(qn))), [filasFiltradas, qn])
   const conCasa = casas.length > 1
   const conProveedor = filtroProv === 'todos' || filtroProv === 'sin'
   const nombreProv = (id: string | null | undefined) => (id ? provById[id]?.nombre ?? 'Proveedor eliminado' : 'Sin asignar')
   const notas = (peds ?? []).filter((r) => r.estado !== 'anulado' && r.fecha >= desde && r.fecha <= hasta && r.nota).map((r) => `N° ${n4(r.numero)}: ${r.nota}`)
-  const tabla = filasFiltradas.map((f, k) => [k + 1, f.m?.codigo ?? '', f.m?.nombre ?? '', f.m?.unidad ?? '', num(f.cantidad), fechaCorta(f.llegada), f.urgente ? 'URGENTE' : 'Normal',
+  const tabla = filasMostradas.map((f, k) => [k + 1, f.m?.codigo ?? '', f.m?.nombre ?? '', f.m?.unidad ?? '', num(f.cantidad), fechaCorta(f.llegada), f.urgente ? 'URGENTE' : 'Normal',
     ...(conCasa ? [f.casa] : []), ...(conProveedor ? [nombreProv(f.m?.proveedor_id)] : []), [...f.pedidos].sort((a, b) => a - b).map(n4).join(', '), [...f.notas].join(' · ')])
   const periodo = desde === hasta ? fechaCorta(desde) : `${fechaCorta(desde)} al ${fechaCorta(hasta)}`
   const sufijoProv = filtroProv === 'todos' ? '' : filtroProv === 'sin' ? '_sin-proveedor' : `_${nombreProv(filtroProv).replace(/[^a-zA-Z0-9]+/g, '-')}`
@@ -422,7 +432,7 @@ function PdfPedidos({ obraNombre, peds, mById, proveedores, onAsignarProveedor }
   function excel() {
     descargarTexto(`Material-solicitado${sufijoProv}_${desde}_${hasta}.csv`, csv([
       ['Código', 'Material', 'Unidad', 'Cantidad', 'Debe llegar', 'Prioridad', 'Casa', ...(conProveedor ? ['Proveedor'] : []), 'Pedido N°', 'Observación'],
-      ...filasFiltradas.map((f) => [f.m?.codigo, f.m?.nombre, f.m?.unidad, f.cantidad, f.llegada, f.urgente ? 'Urgente' : 'Normal', f.casa,
+      ...filasMostradas.map((f) => [f.m?.codigo, f.m?.nombre, f.m?.unidad, f.cantidad, f.llegada, f.urgente ? 'Urgente' : 'Normal', f.casa,
         ...(conProveedor ? [nombreProv(f.m?.proveedor_id)] : []), [...f.pedidos].map(n4).join(', '), [...f.notas].join(' · ')]),
     ]))
   }
@@ -444,16 +454,20 @@ function PdfPedidos({ obraNombre, peds, mById, proveedores, onAsignarProveedor }
           <option value="sin">Sin asignar</option>
           {provOrden.map((pr) => <option key={pr.id} value={pr.id}>{pr.nombre}{!pr.activo ? ' (oculto)' : ''}</option>)}
         </select>
+        <label htmlFor="pq">Buscar material</label>
+        <input id="pq" type="search" autoComplete="off" placeholder="Ej.: cemento, varilla 12…" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="fila" style={{ marginTop: 10 }}>
-          <button className="pri" style={{ flex: 1 }} onClick={pdf} disabled={!filasFiltradas.length}>Descargar PDF</button>
-          <button style={{ flex: 1 }} onClick={excel} disabled={!filasFiltradas.length}>Excel</button>
+          <button className="pri" style={{ flex: 1 }} onClick={pdf} disabled={!filasMostradas.length}>Descargar PDF</button>
+          <button style={{ flex: 1 }} onClick={excel} disabled={!filasMostradas.length}>Excel</button>
         </div>
       </div>
-      {filasFiltradas.length === 0 ? <p className="vacio">No hay material pedido en esas fechas{filtroProv !== 'todos' ? ' para ese proveedor' : ''}.</p> : (
+      {filasMostradas.length === 0 ? (
+        <p className="vacio">{qn ? 'No encontré ese material en lo pedido.' : `No hay material pedido en esas fechas${filtroProv !== 'todos' ? ' para ese proveedor' : ''}.`}</p>
+      ) : (
         <div className="card scroll">
           <table>
             <thead><tr><th>Material</th><th className="n">Cantidad</th><th>Llega</th><th>Proveedor</th></tr></thead>
-            <tbody>{filasFiltradas.map((f, k) => (
+            <tbody>{filasMostradas.map((f, k) => (
               <tr key={k} className={f.urgente ? 'urgente' : ''}>
                 <td>{f.m?.nombre}<div className="mute">{conCasa && `${f.casa} · `}Pedido {[...f.pedidos].map(n4).join(', ')}{f.notas.size > 0 && ' · ' + [...f.notas].join(' · ')}</div></td>
                 <td className="n">{num(f.cantidad)} {f.m?.unidad}</td>
