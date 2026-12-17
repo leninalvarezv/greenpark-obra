@@ -8,7 +8,7 @@
  * el script ordena las pestañas (migración) según VERSION.
  */
 
-const VERSION = 4
+const VERSION = 5
 // Hoja de cálculo que sirve de base de datos. La primera vez el script la crea en la cuenta
 // que lo publica y guarda su id en las propiedades del script (ID_HOJA).
 let LIBRO_CACHE = null
@@ -40,7 +40,9 @@ const TABLAS = {
   Grupos: ['id', 'obra_id', 'casa_id', 'fecha', 'actividad_id', 'lugar', 'cantidad', 'nota', 'foto_id', 'creado_por', 'creado_en', 'avance_por', 'avance_en'],
   GrupoPersonas: ['grupo_id', 'trabajador_id', 'horas', 'obra_id', 'fecha'],
   // Bodega
-  Materiales: ['id', 'codigo', 'nombre', 'categoria', 'unidad', 'sinonimos', 'foto_id', 'activo', 'creado_por', 'creado_en'],
+  // Proveedor a quien se le cotiza/compra cada material (ferreterías, distribuidores, etc.).
+  Proveedores: ['id', 'nombre', 'activo', 'creado_en'],
+  Materiales: ['id', 'codigo', 'nombre', 'categoria', 'unidad', 'sinonimos', 'foto_id', 'proveedor_id', 'activo', 'creado_por', 'creado_en'],
   Pedidos: ['id', 'numero', 'obra_id', 'casa_id', 'fecha', 'fecha_llegada', 'urgente', 'estado', 'nota', 'creado_por', 'creado_en'],
   PedidoItems: ['id', 'pedido_id', 'material_id', 'cantidad', 'recibido', 'nota'],
   Recepciones: ['id', 'pedido_id', 'item_id', 'material_id', 'cantidad', 'fecha', 'creado_por', 'creado_en'],
@@ -62,6 +64,18 @@ const ACTIVIDADES_BASE = [
   ['Contrapiso', 'm2'], ['Masillado de piso', 'm2'], ['Cerámica y porcelanato', 'm2'],
   ['Empaste y pintura', 'm2'], ['Gypsum y tumbado', 'm2'], ['Instalaciones sanitarias', 'pto'],
   ['Instalaciones eléctricas', 'pto'], ['Desalojo de material', 'm3'], ['Tareas varias', 'h'],
+]
+
+/** Proveedores reales de GreenPark (base de datos de proveedores), para no partir de cero. */
+const PROVEEDORES_BASE = [
+  'POLIPRO - ALUCOBOND', 'Ivan Loja', 'Graiman', 'Transporte', 'Lislop S.A', 'Pintulac', 'Providrio',
+  'Juan Carlos Dominguez', 'Miguel Huricocha', 'Mega Hierro', 'Doopler', 'Kywi', 'Mc Balzay',
+  'La Roca - Pega Plus', 'Comercial Pinaure', 'Kubiec', 'Fabrica Orellana', 'Providrio Sucursal Totoracocha',
+  'HOLCIM', 'Sicon', 'Galo Zumba', 'Vitroroca C.L', 'El Artesano', 'Electroing', 'RioFerre',
+  'KOVA Mina La Milagrosa', 'Christian Cedillo', 'Vita Vidrio', 'Edímca', 'Imporquivi', 'Incoa',
+  'Edesa - Briggs', 'MOLMA', 'SIKA', 'Dekorhouse', 'Estuco', 'Maquinaria (Armando Toledo)', 'Juan Montero',
+  'ElectroAzuay', 'NOVUM', 'Edmundo Vega - áridos', 'Maquinaria (Ivan Contreras)', 'MADEPLAC', 'CobreHome',
+  'Laura Tenesaca', 'Manuel Merino', 'Rivera Gas',
 ]
 
 // ------------------------------------------------------------------ entrada
@@ -132,6 +146,9 @@ function instalar() {
   })
   if (leer('Actividades').length === 0) {
     insertarVarios('Actividades', ACTIVIDADES_BASE.map(function (a) { return { id: uuid(), nombre: a[0], unidad: a[1], activo: true, creado_en: ahora() } }))
+  }
+  if (leer('Proveedores').length === 0) {
+    insertarVarios('Proveedores', PROVEEDORES_BASE.map(function (n) { return { id: uuid(), nombre: n, activo: true, creado_en: ahora() } }))
   }
   carpetaFotos()
   return 'Listo'
@@ -349,7 +366,10 @@ const ACCIONES = {
   // --- personal y actividades
   catalogos: function (p, yo) {
     exigir(yo, 'jornada', 'informes', 'personal', 'salidas', 'compras')
-    return { trabajadores: leer('Trabajadores').map(limpiar), actividades: leer('Actividades').map(limpiar), contratistas: leer('Contratistas').map(limpiar) }
+    return {
+      trabajadores: leer('Trabajadores').map(limpiar), actividades: leer('Actividades').map(limpiar),
+      contratistas: leer('Contratistas').map(limpiar), proveedores: leer('Proveedores').map(limpiar),
+    }
   },
 
   guardarTrabajador: function (p, yo) {
@@ -395,6 +415,21 @@ const ACCIONES = {
       const igual = leer('Contratistas').filter(function (c) { return normalizar(c.nombre) === normalizar(nombre) })[0]
       if (igual) return limpiar(igual.activo ? igual : actualizar('Contratistas', igual, { activo: true }))
       return insertar('Contratistas', Object.assign({ id: uuid(), creado_en: ahora() }, o))
+    })
+  },
+
+  /** Proveedor a quien se cotiza o compra material (ferreterías, distribuidores…). */
+  guardarProveedor: function (p, yo) {
+    exigir(yo, 'compras')
+    const f = p.fila || {}
+    const nombre = limpiarNombre(f.nombre)
+    if (nombre.length < 2) throw new Error('Escribe el nombre del proveedor')
+    return conBloqueo(function () {
+      const o = { nombre: nombre, activo: f.activo !== false }
+      if (f.id) return limpiar(actualizar('Proveedores', porId('Proveedores', f.id), o))
+      const igual = leer('Proveedores').filter(function (x) { return normalizar(x.nombre) === normalizar(nombre) })[0]
+      if (igual) return limpiar(igual.activo ? igual : actualizar('Proveedores', igual, { activo: true }))
+      return insertar('Proveedores', Object.assign({ id: uuid(), creado_en: ahora() }, o))
     })
   },
 
@@ -633,6 +668,16 @@ const ACCIONES = {
       ;['categoria', 'unidad', 'sinonimos', 'foto_id'].forEach(function (k) { if (k in f) c[k] = String(f[k] || '').trim() })
       if ('activo' in f) c.activo = f.activo !== false
       return limpiar(actualizar('Materiales', m, c))
+    })
+  },
+
+  /** A qué proveedor se le cotiza/compra este material (para exportar el pedido separado por proveedor). */
+  asignarProveedor: function (p, yo) {
+    exigir(yo, 'compras')
+    return conBloqueo(function () {
+      const m = porId('Materiales', p.material_id)
+      if (p.proveedor_id) porId('Proveedores', p.proveedor_id)
+      return limpiar(actualizar('Materiales', m, { proveedor_id: p.proveedor_id || '' }))
     })
   },
 

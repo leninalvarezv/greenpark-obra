@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, salir, subirFoto, urlFoto } from '../lib/api'
 import { useSesion } from '../lib/sesion'
-import { PERMISOS, PLANTILLAS, type Actividad, type Casa, type Contratista, type Material, type Obra, type Permiso, type Trabajador, type Usuario } from '../lib/tipos'
+import { PERMISOS, PLANTILLAS, type Actividad, type Casa, type Contratista, type Material, type Obra, type Permiso, type Proveedor, type Trabajador, type Usuario } from '../lib/tipos'
 import { buscar, indexar } from '../lib/buscar'
 import { BotonConfirmar, Modal, useToast } from '../components/ui'
 import { UNIDADES } from './Bodega'
 import { ESPECIALIDADES } from './Salidas'
 
-type Seccion = 'cuenta' | 'trabajadores' | 'contratistas' | 'actividades' | 'usuarios' | 'obras' | 'materiales'
+type Seccion = 'cuenta' | 'trabajadores' | 'contratistas' | 'actividades' | 'proveedores' | 'usuarios' | 'obras' | 'materiales'
 
 export default function Ajustes() {
   const { puede } = useSesion()
@@ -15,6 +15,7 @@ export default function Ajustes() {
     ...(puede('personal') ? [['trabajadores', 'Trabajadores']] as [Seccion, string][] : []),
     ...(puede('personal', 'salidas') ? [['contratistas', 'Contratistas']] as [Seccion, string][] : []),
     ...(puede('personal') ? [['actividades', 'Actividades']] as [Seccion, string][] : []),
+    ...(puede('compras') ? [['proveedores', 'Proveedores']] as [Seccion, string][] : []),
     ...(puede('admin') ? [['usuarios', 'Usuarios y accesos'], ['obras', 'Obras'], ['materiales', 'Materiales']] as [Seccion, string][] : []),
     ['cuenta', 'Mi cuenta'],
   ]
@@ -28,6 +29,7 @@ export default function Ajustes() {
       {sec === 'trabajadores' && <Trabajadores />}
       {sec === 'contratistas' && <Contratistas />}
       {sec === 'actividades' && <Actividades />}
+      {sec === 'proveedores' && <Proveedores />}
       {sec === 'usuarios' && <Usuarios />}
       {sec === 'obras' && <Obras />}
       {sec === 'materiales' && <Materiales />}
@@ -70,8 +72,8 @@ function Cuenta() {
 
 function useCatalogos() {
   const toast = useToast()
-  const [d, setD] = useState<{ trabajadores: Trabajador[]; actividades: Actividad[]; contratistas: Contratista[] } | null>(null)
-  const cargar = () => api<{ trabajadores: Trabajador[]; actividades: Actividad[]; contratistas: Contratista[] }>('catalogos').then(setD).catch((e) => toast((e as Error).message))
+  const [d, setD] = useState<{ trabajadores: Trabajador[]; actividades: Actividad[]; contratistas: Contratista[]; proveedores: Proveedor[] } | null>(null)
+  const cargar = () => api<{ trabajadores: Trabajador[]; actividades: Actividad[]; contratistas: Contratista[]; proveedores: Proveedor[] }>('catalogos').then(setD).catch((e) => toast((e as Error).message))
   useEffect(() => { cargar() }, [])
   return [d, cargar] as const
 }
@@ -179,6 +181,40 @@ function Actividades() {
             <label htmlFor="au">Se mide en</label>
             <input id="au" list="unidades-act" value={edit.unidad ?? ''} onChange={(e) => setEdit({ ...edit, unidad: e.target.value })} required />
             <datalist id="unidades-act">{['m2', 'm3', 'm', 'kg', 'pto', 'u', 'h'].map((u) => <option key={u} value={u} />)}</datalist>
+            <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={edit.activo !== false} onChange={(e) => setEdit({ ...edit, activo: e.target.checked })} /> Mostrar al asignar</label>
+            <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
+          </form>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function Proveedores() {
+  const toast = useToast()
+  const [d, cargar] = useCatalogos()
+  const [edit, setEdit] = useState<Partial<Proveedor> | null>(null)
+  async function guardar(f: Partial<Proveedor>) {
+    try { await api('guardarProveedor', { fila: f }); toast('Guardado'); setEdit(null); cargar() } catch (e) { toast((e as Error).message) }
+  }
+  if (!d) return <p className="vacio">Cargando…</p>
+  return (
+    <>
+      <div className="fila entre"><h2>Proveedores</h2><button className="sm pri" onClick={() => setEdit({ activo: true })}>+ Agregar</button></div>
+      <p className="mute">A quién se le cotiza o compra cada material. Se asignan al material en "PDF de pedidos", para exportar el pedido separado por proveedor.</p>
+      <div className="card">
+        {d.proveedores.length === 0 && <p className="mute">Todavía no hay proveedores.</p>}
+        {[...d.proveedores].sort((a, b) => Number(b.activo) - Number(a.activo) || (a.nombre ?? '').localeCompare(b.nombre ?? '')).map((pr) => (
+          <button key={pr.id} className="resultado" onClick={() => setEdit(pr)}>
+            <span><b>{pr.nombre}</b> {!pr.activo && <span className="chip rojo">oculto</span>}</span><span className="mas">›</span>
+          </button>
+        ))}
+      </div>
+      {edit && (
+        <Modal titulo={edit.id ? 'Proveedor' : 'Nuevo proveedor'} onCerrar={() => setEdit(null)}>
+          <form onSubmit={(e) => { e.preventDefault(); guardar(edit) }}>
+            <label htmlFor="pn2">Nombre</label>
+            <input id="pn2" value={edit.nombre ?? ''} onChange={(e) => setEdit({ ...edit, nombre: e.target.value })} required placeholder="Ej.: Kywi, Mc Balzay…" />
             <label className="fila" style={{ fontWeight: 500 }}><input type="checkbox" checked={edit.activo !== false} onChange={(e) => setEdit({ ...edit, activo: e.target.checked })} /> Mostrar al asignar</label>
             <button className="pri ancho" style={{ marginTop: 12 }}>Guardar</button>
           </form>

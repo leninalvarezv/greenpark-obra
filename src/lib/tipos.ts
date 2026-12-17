@@ -24,6 +24,7 @@ export interface Casa { id: string; obra_id: string; nombre: string; activa: boo
 export interface Contratista { id: string; nombre: string; especialidad: string | null; activo: boolean }
 export interface Trabajador { id: string; nombre: string; cargo: string | null; activo: boolean }
 export interface Actividad { id: string; nombre: string; unidad: string; activo: boolean }
+export interface Proveedor { id: string; nombre: string; activo: boolean }
 
 export interface Persona { grupo_id: string; trabajador_id: string; horas: number; fecha: string }
 export interface Grupo {
@@ -33,7 +34,7 @@ export interface Grupo {
 
 export interface Material {
   id: string; codigo: string; nombre: string; categoria: string | null; unidad: string | null
-  sinonimos: string | null; foto_id: string | null; activo: boolean; creado_en?: string | null
+  sinonimos: string | null; foto_id: string | null; proveedor_id: string | null; activo: boolean; creado_en?: string | null
 }
 export type EstadoPedido = 'pendiente' | 'parcial' | 'recibido' | 'anulado'
 export interface PedidoItem { id: string; material_id: string; cantidad: number; recibido: number | null; nota: string | null }
